@@ -4,8 +4,11 @@
 // see https://create.stephan-brumme.com/flexigif-lossless-gif-lzw-optimization/
 
 #include "GifImage.h"
+#include "Compress.h"
+#include "LzwDecoder.h"
 #include "LzwEncoder.h"
 
+#include <vector>
 #include <iostream>
 #include <iomanip>
 #include <cstdlib>
@@ -15,66 +18,88 @@ namespace
 {
   // ----- constants -----
   /// program version
-  const auto Version = "2018.09b";
+  const char* Version = "2018.10a";
   /// return codes
   enum ReturnCode
   {
-    NoError                 = 0,
-    GenericException        = 1,
-    ParameterOutOfRange     = 2,
-    MoreThanTwoFilenames    = 3,
-    MissingParameter        = 4,
-    ContradictingParameters = 5,
-    SameFile                = 6,
-    DontOverwrite           = 7,
-    NotImplemented          = 8,
-    NoFrameFound            = 9
+    NoError                 =  0,
+    GenericException        =  1,
+    NotImplemented          =  2,
+    ParameterOutOfRange     =  3,
+    InvalidParameter        =  4,
+    MissingParameter        =  5,
+    UnknownParameter        =  6,
+    ContradictingParameters =  7,
+    MoreThanTwoFilenames    =  8,
+    SameFile                =  9,
+    DontOverwrite           = 10,
+    NoFrameFound            = 11,
+    OnlyForGifs             = 12,
+    DebuggingMode           = 99
+  };
+
+  /// default values of the optimizer
+  enum DefaultValues
+  {
+    GifMaxToken      =  20000,
+    LzwMaxToken      = 100000,
+    GifMaxDictionary =   4096,
+    LzwMaxDictionary =  65536,
+    Alignment        =      1,
+    MinImprovement   =      1,
+    MinNonGreedy     =      2
   };
 }
 
 
-// terminate program, show help
+/// terminate program, show help
 void help(const std::string& errorMsg = "", int errorCode = NoError, bool showHelp = true)
 {
   // error
   if (!errorMsg.empty())
-    std::cout << "ERROR: " << errorMsg << std::endl
-              << std::endl;
+    std::cout << "ERROR: " << errorMsg << std::endl;
 
   // default help
-  std::cout << "flexiGIF " << Version << ", written by Stephan Brumme" << std::endl
-            << "Usage: flexigif [options] INPUTFILE OUTPUTFILE" << std::endl
-            << std::endl
-            << "Options:" << std::endl
-            << " -p   --prettygood         same as '-a=1 -n -m=1 -d=4096' => typically the best results" << std::endl
-            << " -a=x --alignment=x        blocks starts at multiples of x (default is -a=1 => best compression but may be slow)" << std::endl
-            << " -d=x --dictionary=x       maximum size of the LZW dictionary (default is -d=4096)" << std::endl
-            << " -t=x --maxtokens=x        maximum number of tokens per block (default is -t=20000)" << std::endl
-            << " -c   --compatible         create files that should be more compatible to faulty decoders" << std::endl
-            << " -l   --deinterlace        ensure that output is not interlaced" << std::endl
-            << " -g   --greedy             enable     greedy match search (default)" << std::endl
-            << " -n   --nongreedy          enable non-greedy match search (much slower but slightly better compression)" << std::endl
-            << " -m=x --minimprovement=x   minimum number of bytes saved by a non-greedy match (requires parameter -n)" << std::endl
-            << " -i   --info               analyze internal structure of INPUTFILE" << std::endl
-            << " -f   --force              overwrite OUTPUTFILE if it already exists" << std::endl
-            << " -r   --splitruns          allow partial matching of long runs of the same byte (requires parameter -n)" << std::endl
-            << " -s   --summary            when finished, compare filesize of INPUTFILE and OUTPUTFILE" << std::endl
-            << " -v   --verbose            show debug messages" << std::endl
-            << " -q   --quiet              no output during compression" << std::endl
-            //<< " -b=x  --benchmark=x       benchmark GIF decoder, x stands for the number of iterations (default: x=100)" << std::endl
-            //<< "      --ppm=x              store x-th frame in PPM format in OUTPUTFILE" << std::endl
-            << " -h   --help               display this help screen" << std::endl
-            << std::endl
-            << "See https://create.stephan-brumme.com/flexigif-lossless-gif-lzw-optimization/ for more infos" << std::endl;
+  if (showHelp)
+    std::cout << std::endl
+              << "flexiGIF " << Version << ", written by Stephan Brumme" << std::endl
+              << "Usage: flexigif [options] INPUTFILE OUTPUTFILE" << std::endl
+              << std::endl
+              << "Options:" << std::endl
+              << " -p    --prettygood         try greedy search plus non-greedy with '-a=" << Alignment << " -n=" << MinNonGreedy << " -m=" << MinImprovement << " -d=" << GifMaxDictionary << "' => typically the best results" << std::endl
+              << " -a=x  --alignment=x        blocks starts at multiples of x (default is -a=1 => best compression but may be slow)" << std::endl
+              << " -d=x  --dictionary=x       maximum size of the LZW dictionary (default is -d=" << GifMaxDictionary << ", 0 means \"maximum\")" << std::endl
+              << " -t=x  --maxtokens=x        maximum number of tokens per block (default is -t=" << GifMaxToken << ")" << std::endl
+              << " -c    --compatible         create files that should be more compatible to faulty decoders" << std::endl
+              << " -l    --deinterlace        ensure that output is not interlaced" << std::endl
+              << " -g    --greedy             enable     greedy match search (default)" << std::endl
+              << " -n=x  --nongreedy=x        enable non-greedy match search, x is the minimum match length (default is -n=" << MinNonGreedy << ")" << std::endl
+              << " -m=x  --minimprovement=x   minimum number of bytes saved by a non-greedy match (requires parameter -n, default is -m=" << MinImprovement << ")" << std::endl
+              << " -i    --info               analyze internal structure of INPUTFILE" << std::endl
+              << " -f    --force              overwrite OUTPUTFILE if it already exists" << std::endl
+              << " -r    --splitruns          allow partial matching of long runs of the same byte (requires parameter -n)" << std::endl
+              << " -u=x  --userdefined=x      don't search but set custom block boundaries, x is an ascendingly sorted list, e.g. -u=500,2000,9000" << std::endl
+              << " -s    --summary            when finished, compare filesize of INPUTFILE and OUTPUTFILE" << std::endl
+              << " -v    --verbose            show debug messages" << std::endl
+              << " -q    --quiet              no output during compression" << std::endl
+              << " -Z                         INPUTFILE and OUTPUTFILE are stored in .Z file format instead of .gif" << std::endl
+              << " -b=x  --benchmark=x        benchmark GIF decoder, x stands for the number of iterations (default: x=100)" << std::endl
+              << " -y    --immediately        avoid initial clear code and start immediately with compressed data" << std::endl
+              //<< "      --ppm=x               store x-th frame in PPM format in OUTPUTFILE" << std::endl
+              //<< "      --compress            INPUTFILE isn't compressed yet and OUTPUTFILE will be a .Z file" << std::endl
+              //<< "      --decompress          store decompressed contents of INPUTFILE, which must be a .Z file, in OUTPUTFILE" << std::endl
+              << " -h    --help               display this help screen" << std::endl
+              << std::endl
+              << "See https://create.stephan-brumme.com/flexigif-lossless-gif-lzw-optimization/ for more infos" << std::endl;
 
   exit(errorCode);
 }
 
 
-// let's go !
+/// let's go !
 int main(int argc, char** argv)
 {
-  // no parameters at all
+  // no parameters at all ?
   if (argc == 1)
     help();
 
@@ -83,33 +108,76 @@ int main(int argc, char** argv)
   std::string output;
 
   // other parameters
-  bool inputInfo   = false;
-  bool showSummary = false;
-  bool overwrite   = false;
-  bool quiet       = false;
-  bool verbose     = false;
-  bool deinterlace = false;
-  bool benchmark   = false;
-  unsigned int iterations = 10; // benchmark only: repeat x times
-  bool saveAsPpm   = false;
-  unsigned int ppmFrame = 0;    // only relevant if saveAsPpm is true
+  bool isGif       = true;  // if false then .Z file format
+  bool inputInfo   = false; // just one filename: show some compression details of input file
+  bool showSummary = false; // after finishing recompression: display how many bytes were saved
+  bool overwrite   = false; // overwrite an existing OUTPUTFILE
+  bool quiet       = false; // no console output
+  bool verbose     = false; // lots of console output
+  bool deinterlace = false; // deinterlace a GIF image
+
+  bool smartGreedy = false;
+  bool benchmark   = false; // decompress INPUTFILE several times and measure throughput in MB/sec
+  unsigned int iterations = 10;  // benchmark only: repeat x times
+  bool showDecompressed = false; // dump a frame in PPM format to STDOUT
+  unsigned int ppmFrame = 0;     // only relevant if showDecompressed is true
+  bool compressZ   = false; // decompress INPUTFILE to OUTPUTFILE (.Z format only)
+  bool decompressZ = false; // compress INPUTFILE to OUTPUTFILE (.Z format)
+
+  std::vector<unsigned int> predefinedBlocks; // insert clear codes at these user-defined positions
 
   // optimizer
-  unsigned int alignment = 1;
   LzwEncoder::OptimizationSettings optimize;
-  optimize.verbose   = false;
-  optimize.nongreedy = 0;
-  optimize.minImprovement = 1;
-  optimize.splitRuns = false;
-  optimize.maxDictionary = LzwEncoder::MaxDictionary + 1; // plus 1 => allow full dictionary
-  //optimize.minTokens = 1; // TODO: avoid extremely short blocks ... looks like there is a cost estimation bug somewhere
-  optimize.maxTokens = 20000;
-  optimize.startWithClearCode = false;
+  optimize.alignment           = Alignment;
+  optimize.verbose             = false;
+  optimize.greedy              = true;
+  optimize.minImprovement      = MinImprovement;
+  optimize.minNonGreedyMatch   = MinNonGreedy;
+  optimize.splitRuns           = false;
+  optimize.maxDictionary       = 0;
+  optimize.maxTokens           = GifMaxToken;
+  optimize.startWithClearCode  = true;
+  optimize.readOnlyBest        = false;
+  optimize.avoidNonGreedyAgain = true;
 
   // parse parameters
-  for (int i = 1; i < argc; i++)
+  std::string current;
+  size_t      currentPos = 0; // if several short arguments are merged into one, e.g. "-v -s -f" => "-vsf"
+
+  // arguments 1 ... argc-1
+  int parameter = 0;
+  while (parameter < argc)
   {
-    std::string current = argv[i];
+    // long parameters cannot be merged (such as --force)
+    if ((current.size() > 2 && current[0] == '-' && current[1] == '-') ||
+        (currentPos + 1 >= current.size()))
+      current.clear();
+
+    // next parameter ?
+    if (current.empty() || currentPos + 1 >= current.size())
+    {
+      parameter++;
+      if (parameter == argc)
+        break;
+    }
+
+    // read argument
+    if (current.empty())
+    {
+      current = argv[parameter];
+      if (current.size() >= 2 && current[0] == '-' && current[1] != '-')
+        currentPos = 1;
+      else
+        currentPos = 0;
+    }
+    else
+    {
+      // several short parameters were merged
+      currentPos++;
+    }
+
+    // if single-letter argument
+    char currentShort = current[currentPos];
 
     // no option => must be a filename
     if (current[0] != '-')
@@ -118,12 +186,14 @@ int main(int argc, char** argv)
       if (input.empty())
       {
         input = current;
+        current.clear();
         continue;
       }
       // then the output file
       if (output.empty())
       {
         output = current;
+        current.clear();
         continue;
       }
 
@@ -132,115 +202,146 @@ int main(int argc, char** argv)
     }
 
     // help
-    if (current == "-h" || current == "--help")
+    if (currentShort == 'h' || current == "--help")
       help();
 
     // info
-    if (current == "-i" || current == "--info")
+    if (currentShort == 'i' || current == "--info")
     {
       inputInfo = true;
       continue;
     }
 
     // summary
-    if (current == "-s" || current == "--summary")
+    if (currentShort == 's' || current == "--summary")
     {
       if (quiet)
-        help("flag -s (show summary) contradicts -q (quiet)", ContradictingParameters);
+        help("flag -s (show summary) contradicts -q (quiet)", ContradictingParameters, false);
       showSummary = true;
       continue;
     }
 
     // overwrite
-    if (current == "-f" || current == "--force")
+    if (currentShort == 'f' || current == "--force")
     {
       overwrite = true;
       continue;
     }
 
     // verbose
-    if (current == "-v" || current == "--verbose")
+    if (currentShort == 'v' || current == "--verbose")
     {
       if (quiet)
-        help("flag -v (verbose) contradicts -q (quiet)", 2);
+        help("flag -v (verbose) contradicts -q (quiet)", ContradictingParameters, false);
 
-      verbose           = true;
-      optimize.verbose  = true;
-      GifImage::verbose = true;
+      verbose             = true;
+      optimize.verbose    = true;
+      GifImage::verbose   = true;
+      Compress::verbose   = true;
+      LzwDecoder::verbose = true;
       continue;
     }
 
     // quiet
-    if (current == "-q" || current == "--quiet")
+    if (currentShort == 'q' || current == "--quiet")
     {
       if (verbose)
-        help("flag -q (quiet) contradicts -v (verbose)",      ContradictingParameters);
+        help("flag -q (quiet) contradicts -v (verbose)",      ContradictingParameters, false);
       if (showSummary)
-        help("flag -q (quiet) contradicts -s (show summary)", ContradictingParameters);
+        help("flag -q (quiet) contradicts -s (show summary)", ContradictingParameters, false);
 
       quiet = true;
       continue;
     }
 
-    // non-greedy
-    if (current == "-n" || current == "--nongreedy")
-    {
-      optimize.nongreedy = 1;
-      continue;
-    }
-
     // greedy
-    if (current == "-g" || current == "--greedy")
+    if (currentShort == 'g' || current == "--greedy")
     {
-      optimize.nongreedy = 0;
+      optimize.greedy = true;
       continue;
     }
 
     // split runs
-    if (current == "-r" || current == "--splitruns")
+    if (currentShort == 'r' || current == "--splitruns")
     {
       optimize.splitRuns = true;
       continue;
     }
 
     // deinterlace
-    if (current == "-l" || current == "--deinterlace")
+    if (currentShort == 'l' || current == "--deinterlace")
     {
       deinterlace = true;
       continue;
     }
 
     // good settings
-    if (current == "-p" || current == "--prettygood")
+    if (currentShort == 'p' || current == "--prettygood")
     {
-      alignment = 1;
-      optimize.nongreedy = 1;
-      optimize.minImprovement =     1;
-      optimize.maxDictionary  =  4096;
-      optimize.maxTokens      = 20000;
+      smartGreedy             = true;
+      optimize.alignment      = Alignment;
+      optimize.greedy         = false;
+      optimize.minImprovement = MinImprovement;
+      optimize.maxDictionary  = GifMaxDictionary;
+      optimize.maxTokens      = GifMaxToken;
       continue;
     }
 
     // enhance compatibility
-    if (current == "-c" || current == "--compatible")
+    if (currentShort == 'c' || current == "--compatible")
     {
-      optimize.maxDictionary  = 4095;
-      optimize.nongreedy      =    0;
+      optimize.maxDictionary = 4093;
+      optimize.greedy        = true;
       optimize.startWithClearCode = true;
+      continue;
+    }
+
+    // avoid initial clear code (relevant for GIFs only)
+    if (currentShort == 'y' || current == "--immediately")
+    {
+      optimize.startWithClearCode = false;
+      continue;
+    }
+
+    // compress' .Z file format
+    if (currentShort == 'Z')
+    {
+      isGif = false;
+      continue;
+    }
+
+    // decompress .Z file, nothing else
+    if (current == "--decompress")
+    {
+      decompressZ = true;
+      isGif       = false; // implicit -Z flag
+      continue;
+    }
+
+    // INPUTFILE isn't compressed (applies to .Z files only)
+    if (current == "--compress")
+    {
+      compressZ = true;
+      isGif     = false; // implicit -Z flag
       continue;
     }
 
     // adjustable parameters
     bool hasValue = false;
     int  value = 0;
+    std::string strValue;
     size_t splitAt = current.find('=');
     if (splitAt != std::string::npos)
     {
-      // get right-hand side and store number in variable name "value"
-      value = atoi(current.substr(splitAt + 1).c_str());
+      // get right-hand side and store number/string in variables value/strValue
+      strValue = current.substr(splitAt + 1);
+      value    = atoi(strValue.c_str());
       // keep only left-hand side of parameter
       current.resize(splitAt);
-      hasValue = true;
+      // no other argument may be merged with this one
+      currentPos = current.size();
+
+      hasValue = !strValue.empty();
     }
 
     // alignment/blockstart
@@ -249,7 +350,7 @@ int main(int argc, char** argv)
       if (value <= 0)
         help("parameter -a/--alignment cannot be zero", ParameterOutOfRange, false);
 
-      alignment = (unsigned int)value;
+      optimize.alignment = (unsigned int)value;
       continue;
     }
 
@@ -283,6 +384,49 @@ int main(int argc, char** argv)
       continue;
     }
 
+    // non-greedy match length
+    if (currentShort == 'n' || current == "--nongreedy")
+    {
+      optimize.greedy = false;
+      optimize.minNonGreedyMatch = hasValue ? (unsigned int)value : MinNonGreedy;
+
+      if (value < 2)
+        help("parameter -n/--nongreedy cannot be less than 2", ParameterOutOfRange, false);
+
+      continue;
+    }
+
+    // predefined block boundaries
+    if (current == "-u" || current == "--userdefined")
+    {
+      // syntax: a,b,c where a/b/c are decimal numbers
+      predefinedBlocks.push_back(0);
+      for (size_t i = 0; i < strValue.size(); i++)
+      {
+        char oneByte = strValue[i];
+        // next number follows ?
+        if (oneByte == ',')
+        {
+          predefinedBlocks.push_back(0);
+          continue;
+        }
+
+        if (oneByte < '0' || oneByte > '9')
+          help("invalid syntax for parameter -u/--userdefined: it must be a sorted list of numbers", InvalidParameter, false);
+
+        // process digit
+        predefinedBlocks.back() *= 10;
+        predefinedBlocks.back() += oneByte - '0';
+      }
+
+      // check whether the list is in ascending order (duplicates are disallowed, too)
+      for (size_t i = 1; i < predefinedBlocks.size(); i++)
+        if (predefinedBlocks[i - 1] >= predefinedBlocks[i])
+          help("invalid syntax for parameter -u/--userdefined: it must be a sorted list of numbers", InvalidParameter, false);
+
+      continue;
+    }
+
     // benchmark, user-defined number of iterations
     if (current == "-b" || current == "--benchmark")
     {
@@ -293,11 +437,11 @@ int main(int argc, char** argv)
       continue;
     }
 
-    // PPM output
+    // PPM output of a GIF frame of LZW decompression of Z file (TODO: jsut debugging code, not in public interface yet)
     if (current == "--ppm")
     {
-      saveAsPpm = true;
-      ppmFrame  = hasValue ? value : 1; // first frame by default
+      showDecompressed = true;
+      ppmFrame = hasValue ? value : 1; // first frame by default
       continue;
     }
 
@@ -307,8 +451,21 @@ int main(int argc, char** argv)
 
   try
   {
+    // auto-detect .Z files
+    if (input.size() > 2 &&
+        input[input.size() - 2] == '.' &&
+        input[input.size() - 1] == 'Z')
+      isGif = false;
+
+    if (!isGif)
+    {
+      // increase token limit
+      if (optimize.maxTokens == GifMaxToken)
+        optimize.maxTokens = LzwMaxToken;
+    }
+
     // check parameter combinations
-    if (optimize.nongreedy == 0 && optimize.splitRuns)
+    if (optimize.splitRuns && optimize.greedy)
       help("parameter -r requires -n", MissingParameter);
 
     // only one parameter: a file name => automatically switch to "info mode"
@@ -324,8 +481,16 @@ int main(int argc, char** argv)
         help("too many filenames provided (accepting only one)", MoreThanTwoFilenames, false);
 
       // just load and parse
-      GifImage::verbose = true;
-      GifImage info(input);
+      if (isGif)
+      {
+        GifImage::verbose = true;
+        GifImage info(input);
+      }
+      else
+      {
+        Compress::verbose = true;
+        Compress info(input);
+      }
       return NoError;
     }
 
@@ -336,36 +501,48 @@ int main(int argc, char** argv)
         help("missing INPUTFILE", MissingParameter, false);
 
       std::cout << "benchmarking '" << input << "' ..." << std::endl
-                << "decoding GIF, " << iterations << " iterations" << std::endl;
+                << "decoding file, " << iterations << " iterations" << std::endl;
 
-      auto start = clock();
+      clock_t start = clock();
 
       unsigned int numDecodedFrames = 0;
       unsigned long long numPixels  = 0;
 
       for (unsigned int i = 0; i < iterations; i++)
       {
-        // parse file
-        GifImage gif(input);
+        if (isGif)
+        {
+          // parse file
+          GifImage gif(input);
 
-        // error during decoding
-        if (gif.getNumFrames() == 0)
-          help("no frames found in " + input, NoFrameFound, false);
+          // error during decoding
+          if (gif.getNumFrames() == 0)
+            help("no frames found in " + input, NoFrameFound, false);
 
-        // statistics
-        numDecodedFrames += gif.getNumFrames();
-        for (unsigned int frame = 0; frame < gif.getNumFrames(); frame++)
-          numPixels += gif.getFrame(frame).pixels.size();
+          // statistics
+          numDecodedFrames += gif.getNumFrames();
+          for (unsigned int frame = 0; frame < gif.getNumFrames(); frame++)
+            numPixels += gif.getFrame(frame).pixels.size();
 
-        // disable verbose output for the 2..n frames
-        GifImage::verbose = false;
+          // disable verbose output for the 2..n iteration
+          GifImage::verbose = false;
+        }
+        else
+        {
+          // parse file
+          Compress lzw(input, compressZ);
+          numDecodedFrames++;
+          numPixels += lzw.getData().size();
+          // disable verbose output for the 2..n iteration
+          Compress::verbose = false;
+        }
       }
 
-      auto finish = clock();
-      auto seconds  = (finish - start) / float(CLOCKS_PER_SEC);
-      auto perFile  = seconds / iterations;
-      auto perFrame = seconds / numDecodedFrames;
-      auto throughput = numPixels / seconds;
+      clock_t finish   = clock();
+      float seconds    = (finish - start) / float(CLOCKS_PER_SEC);
+      float perFile    = seconds / iterations;
+      float perFrame   = seconds / numDecodedFrames;
+      float throughput = numPixels / seconds;
       std::cout   << std::fixed
                   << "elapsed:    " << std::setw(8) << std::setprecision(6) << seconds  << " seconds" << std::endl
                   << "per file:   " << std::setw(8) << std::setprecision(6) << perFile  << " seconds" << std::endl;
@@ -393,7 +570,7 @@ int main(int argc, char** argv)
     }
 
     // store a single frame in PPM format
-    if (saveAsPpm)
+    if (showDecompressed)
     {
       GifImage gif(input);
 
@@ -402,107 +579,253 @@ int main(int argc, char** argv)
       if (ppmFrame >= gif.getNumFrames()) // note: if ppmFrame was 0 => -1 => 0xFFFFFF... => a very large number
         help("please specify a valid frame name.", ParameterOutOfRange);
 
-      gif.dumpPpm(output, ppmFrame);
+      if (gif.dumpPpm(output, ppmFrame))
+        return NoError;
+      else
+        return DontOverwrite;
+    }
 
-      return NoError;
+    // decompress .Z file
+    if (decompressZ)
+    {
+      Compress lzw(input, compressZ);
+      if (lzw.dump(output))
+        return NoError;
+      else
+        return DontOverwrite;
     }
 
     // -------------------- process input --------------------
 
-    auto start = clock();
+    clock_t start = clock();
 
     if (!quiet)
       std::cout << "flexiGIF " << Version << ", written by Stephan Brumme" << std::endl;
     if (verbose)
     {
-      std::cout << "used options: -a=" << alignment
-                <<              " -d=" << optimize.maxDictionary
-                <<              " -t=" << optimize.maxTokens;
+      std::cout << "used options:";
+
+      std::cout << " -a=" << optimize.alignment;
       if (optimize.startWithClearCode)
         std::cout << " -c";
+      if (optimize.maxDictionary > 0)
+        std::cout << " -d=" << optimize.maxDictionary;
       if (overwrite)
         std::cout << " -f";
-      if (optimize.nongreedy != 0)
-        std::cout << " -n";
+      if (deinterlace)
+        std::cout << " -l";
+      if (!optimize.greedy)
+        std::cout << " -m=" << optimize.minImprovement;
+      if (!optimize.greedy)
+        std::cout << " -n=" << optimize.minNonGreedyMatch;
+      if (smartGreedy)
+        std::cout << " -p";
       if (quiet)
         std::cout << " -q";
-      if (optimize.nongreedy != 0 && optimize.splitRuns)
+      if (optimize.splitRuns && !optimize.greedy)
         std::cout << " -r";
       if (showSummary)
         std::cout << " -s";
+      std::cout << " -t=" << optimize.maxTokens;
       if (verbose)
         std::cout << " -v";
+      if (!isGif)
+        std::cout << " -Z";
+      if (compressZ)
+        std::cout << " --compress";
+      if (decompressZ)
+        std::cout << " --decompress";
+      if (showDecompressed)
+        std::cout << " --ppm=" << ppmFrame;
+
       std::cout << std::endl;
     }
 
-    // load GIF
-    GifImage gif(input);
+    if (verbose)
+      std::cout << std::endl << "===== decompress '" << input << "' =====" << std::endl;
 
-    // error during decoding ?
-    if (gif.getNumFrames() == 0)
-      help("no frames found in " + input, NoFrameFound, false);
-
-    // determine minCodeSize, often 8 (up to 256 colors)
-    optimize.minCodeSize = 1;
-    // look for largest byte in each frame
-    unsigned char maxValue = 0;
-    const unsigned char EightBits = 0x80;
-    for (unsigned int frame = 0; frame < gif.getNumFrames() && maxValue < EightBits; frame++)
+    if (isGif) // ---------- recompress GIF frames ----------
     {
-      // get bytes / pixels
-      const auto& indices = gif.getFrame(frame).pixels;
-      for (size_t i = 0; i < indices.size(); i++)
-        // larger ?
-        if (maxValue < indices[i])
+      // load GIF
+      GifImage gif(input);
+
+      // error during decoding ?
+      if (gif.getNumFrames() == 0)
+        help("no frames found in " + input, NoFrameFound, false);
+
+      // determine minCodeSize, often 8 (up to 256 colors)
+      optimize.minCodeSize = 1;
+      // look for largest byte in each frame
+      unsigned char maxValue = 0;
+      const unsigned char EightBits = 0x80;
+      for (unsigned int frame = 0; frame < gif.getNumFrames() && maxValue < EightBits; frame++)
+      {
+        // get bytes / pixels
+        const GifImage::Bytes& indices = gif.getFrame(frame).pixels;
+        for (size_t i = 0; i < indices.size(); i++)
+          // larger ?
+          if (maxValue < indices[i])
+          {
+            maxValue = indices[i];
+            // at least 8 bits ? => maximum
+            if (maxValue >= EightBits)
+              break;
+          }
+      }
+      // compute number of bits
+      while (maxValue >= (1 << optimize.minCodeSize))
+        optimize.minCodeSize++;
+      // codeSize = 1 is not allowed by spec, even b/w images have codeSize = 2
+      if (optimize.minCodeSize == 1)
+        optimize.minCodeSize = 2;
+
+      // de-interlace non-animated GIFs
+      if (deinterlace)
+      {
+        if (gif.getNumFrames() > 1)
+          help("de-interlacing is not supported yet for animated GIFs", NotImplemented, false);
+        gif.setInterlacing(false);
+      }
+
+      if (gif.getNumFrames() > 1 && !predefinedBlocks.empty())
+        help("user-defined block boundaries are not allowed for animated GIFs", NotImplemented, false);
+
+      // -------------------- generate output --------------------
+
+      if (verbose)
+        std::cout << std::endl << "===== compression in progress ... =====" << std::endl;
+
+      // optimize all frames
+      unsigned int numFrames = gif.getNumFrames();
+      std::vector<std::vector<bool> > optimizedFrames;
+      for (unsigned int frame = 0; frame < numFrames; frame++)
+      {
+        // get original LZW bytes
+        const GifImage::Frame& current = gif.getFrame(frame);
+        const std::vector<unsigned char>& indices = current.pixels;
+        LzwEncoder encoded(indices, isGif);
+        optimize.minCodeSize = current.codeSize;
+
+        // store optimized LZW bytes
+        LzwEncoder::BitStream optimized;
+
+        // look for optimal block boundaries
+        if (predefinedBlocks.empty())
         {
-          maxValue = indices[i];
-          // at least 8 bits ? => maximum
-          if (maxValue >= EightBits)
-            break;
+          unsigned int lastDisplay = 0;
+          int pos = (int)indices.size() - 1;
+          for (int i = pos; i >= 0; i--)
+          {
+            // only if block start is aligned
+            if (i % optimize.alignment != 0)
+              continue;
+
+            // show progress
+            if (!quiet && (i / optimize.alignment) % 8 == 0 && clock() != lastDisplay)
+            {
+              unsigned int percentage = 100 - (100 * i / indices.size());
+              std::cout << "    \rframe " << frame+1 << "/" << numFrames << " (" << indices.size() << " pixels): "
+                        << percentage << "% done";
+
+              // ETA
+              clock_t now     = clock();
+              float elapsed   = (now - start) / float(CLOCKS_PER_SEC);
+              float estimated = elapsed * 100 / (percentage + 0.000001f) - elapsed;
+
+              if (elapsed > 3 && numFrames == 1)
+                std::cout << " (after " << (int)elapsed << "s, about " << (int)estimated << "s left)";
+              std::cout << std::flush;
+
+              lastDisplay = now;
+            }
+
+            // estimate cost
+            encoded.optimizePartial(i, 0, false, true, optimize);
+
+            // repeat estimation, this time with non-greedy search
+            if (smartGreedy && !optimize.greedy)
+            {
+              optimize.greedy = true;
+              encoded.optimizePartial(i, 0, false, true, optimize);
+              optimize.greedy = false;
+            }
+          }
+
+          if (!quiet)
+            std::cout << std::endl;
+
+          // final bitstream for current image
+          optimized = encoded.optimize(optimize);
         }
+        else
+        {
+          // remove invalid block boundaries (or should it be an ERROR ?)
+          while (predefinedBlocks.back() > indices.size())
+            predefinedBlocks.pop_back();
+
+          // to simplify code, include start and end of file as boundaries, too
+          if (predefinedBlocks.empty() || predefinedBlocks.front() != 0)
+            predefinedBlocks.insert(predefinedBlocks.begin(), 0);
+          if (predefinedBlocks.back() != indices.size())
+            predefinedBlocks.push_back(indices.size());
+
+          // avoid certain optimizer settings that might cause incomplete images
+          optimize.maxTokens     = 0;
+          optimize.maxDictionary = 0;
+
+          optimized = encoded.merge(predefinedBlocks, optimize);
+        }
+
+        optimizedFrames.push_back(optimized);
+      }
+
+      // write to disk
+      gif.writeOptimized(output, optimizedFrames, optimize.minCodeSize);
     }
-    // compute number of bits
-    while (maxValue >= (1 << optimize.minCodeSize))
-      optimize.minCodeSize++;
-    // codeSize = 1 is not allowed by spec, even b/w images have codeSize = 2
-    if (optimize.minCodeSize == 1)
-      optimize.minCodeSize = 2;
-
-    // de-interlace non-animated GIFs
-    if (deinterlace)
+    else // ---------- .Z file format ----------
     {
-      if (gif.getNumFrames() > 1)
-        help("de-interlacing is not supported yet for animated GIFs", NotImplemented, false);
-      gif.setInterlacing(false);
-    }
+      if (!predefinedBlocks.empty())
+        help("predefined blocks not implemented yet for .Z files", NotImplemented);
 
-    // -------------------- generate output --------------------
+      // disable GIF-only optimizations
+      optimize.startWithClearCode = false;
 
-    // optimize all frames
-    auto numFrames = gif.getNumFrames();
-    std::vector<std::vector<bool> > optimizedFrames;
-    for (unsigned int frame = 0; frame < numFrames; frame++)
-    {
+      Compress lzw(input, compressZ);
+
       // get LZW bytes
-      const GifImage::Frame& current = gif.getFrame(frame);
-      const std::vector<unsigned char>& indices = current.pixels;
-      LzwEncoder encoded(indices);
-      optimize.minCodeSize = current.codeSize;
+      const std::vector<unsigned char>& bytes = lzw.getData();
+      LzwEncoder encoded(bytes, isGif);
+      optimize.minCodeSize = 8; // always the full ASCII alphabet
 
+      if (verbose)
+        std::cout << std::endl << "===== compression in progress ... =====" << std::endl;
+
+      // store optimized LZW bytes
+      LzwEncoder::BitStream optimized;
+
+      // look for optimal block boundaries
       unsigned int percentageDone = 0;
-      int pos = (int)indices.size() - 1;
+      int pos = (int)bytes.size() - 1;
       for (int i = pos; i >= 0; i--)
       {
-        // only if block starts at multiple of blocksize
-        if (i % alignment != 0)
+        // only if block start is aligned
+        if (i % optimize.alignment != 0)
           continue;
 
         // show progress
-        auto percentage = 100 - (100 * i / indices.size());
+        float percentage = 100 - (100 * float(i) / bytes.size());
         if (percentage != percentageDone && !quiet)
         {
-          std::cout << "    \rframe " << frame+1 << "/" << numFrames << " (" << indices.size() << " pixels): "
-                    << percentage << "% done" << std::flush;
+          // ETA
+          clock_t now     = clock();
+          float elapsed   = (now - start) / float(CLOCKS_PER_SEC);
+          float estimated = elapsed * 100 / (percentage + 0.000001f) - elapsed;
+
+          std::cout << "    \r" << (int)percentage << "% done";
+          if (elapsed > 3)
+            std::cout << " (after " << (int)elapsed << "s, about " << (int)estimated << "s left)";
+          std::cout << std::flush;
+
           percentageDone = (unsigned int)percentage;
         }
 
@@ -513,20 +836,18 @@ int main(int argc, char** argv)
       if (!quiet)
         std::cout << std::endl;
 
-      auto optimized = encoded.optimize(optimize);
-      optimizedFrames.push_back(optimized);
+      // write to disk
+      optimized = encoded.optimize(optimize);
+      lzw.writeOptimized(output, optimized);
     }
 
-    // write to disk
-    gif.writeOptimized(output, optimizedFrames, optimize.minCodeSize);
-
-    // measure duration
-    auto finish = clock();
-    auto seconds = (finish - start) / float(CLOCKS_PER_SEC);
-
-    // bonus output :-)
+    // -------------------- bonus output :-) --------------------
     if (showSummary)
     {
+      // measure duration
+      clock_t finish  = clock();
+      float   seconds = (finish - start) / float(CLOCKS_PER_SEC);
+
       // get filesizes
       std::fstream in (input .c_str(), std::ios::in | std::ios::binary);
       std::fstream out(output.c_str(), std::ios::in | std::ios::binary);
@@ -535,21 +856,24 @@ int main(int argc, char** argv)
       int before = (int)in .tellg();
       int now    = (int)out.tellg();
 
+      if (verbose)
+        std::cout << std::endl << "===== done ! =====" << std::endl;
+
       // smaller, larger ?
       int diff   = before - now;
       if (diff == 0)
-        std::cout << "no optimization found for '" << input << "'" << std::endl;
+        std::cout << "no optimization found for '" << input << "', same size as before (" << now << " bytes).";
       if (diff >  0)
         std::cout << "'" << output << "' is " <<  diff << " bytes smaller than '" << input << "' (" << now << " vs " << before << " bytes) => "
-                  << "you saved " << std::fixed << std::setprecision(3) << (diff * 100.0f / before) << "%."
-                  << " Finished after " << std::setprecision(2) << seconds << " seconds." << std::endl;
+                  << "you saved " << std::fixed << std::setprecision(3) << (diff * 100.0f / before) << "%.";
       if (diff <  0)
       {
         std::cout << "'" << output << "' is " << -diff << " bytes larger than '" << input << "' (" << now << " vs " << before << " bytes).";
-        if (alignment > 1 || optimize.nongreedy == 0)
+        if (optimize.alignment > 1 || optimize.greedy)
           std::cout << " Please use more aggressive optimization settings.";
-        std::cout << " Finished after " << std::fixed << std::setprecision(2) << seconds << " seconds." << std::endl;
       }
+
+      std::cout << " Finished after " << std::fixed << std::setprecision(2) << seconds << " seconds." << std::endl;
     }
   }
   catch (const char* e)

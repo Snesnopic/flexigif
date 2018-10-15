@@ -3,13 +3,13 @@ MAKEFLAGS += --silent
 
 # compiler settings
 CXX = g++
-CXXFLAGS  =-O3 -std=c++11 -s -march=native
-#CXXFLAGS +=-static
+CXXFLAGS  = -O3 -std=c++11 -s
+CXXFLAGS +=-static
 #CXXFLAGS += -ffunction-sections -fdata-sections -Wl,--gc-sections
 
 # input/output
-INCLUDES = BinaryInputBuffer.h   GifImage.h   LzwEncoder.h
-SRC      = BinaryInputBuffer.cpp GifImage.cpp LzwEncoder.cpp flexiGIF.cpp
+INCLUDES = BinaryInputBuffer.h   GifImage.h   LzwEncoder.h   LzwDecoder.h   Compress.h
+SRC      = BinaryInputBuffer.cpp GifImage.cpp LzwEncoder.cpp LzwDecoder.cpp Compress.cpp flexiGIF.cpp
 LIBS     =
 TARGET   = flexiGIF
 

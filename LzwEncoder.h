@@ -19,21 +19,8 @@ public:
   /// encoded/compressed data
   typedef std::vector<bool> BitStream;
 
-  // some GIF/LZW constants
-  enum
-  {
-    /// at most 12 bits per code/token
-    MaxCodeLength = 12,
-    /// maximum number of codes in the dictionary
-    MaxDictionary = (1 << MaxCodeLength) - 1
-  };
-
   /// set uncompressed data
-  explicit LzwEncoder(const RawData& data);
-
-  /// no compression at all, use only predefined LZW codes
-  /** super-fast but output is even bigger than input **/
-  BitStream getUncompressed(unsigned int minCodeSize, unsigned int maxCodeSize, bool isFinal = true) const;
+  explicit LzwEncoder(const RawData& data, bool isGif = true);
 
   /// optimization parameters
   struct OptimizationSettings
@@ -46,17 +33,26 @@ public:
     bool verbose;
 
     /// if zero => greedy search else non-greedy search
-    unsigned int  nongreedy;
+    bool greedy;
+    /// minimum match length considered for non-greedy search
+    unsigned int  minNonGreedyMatch;
     /// minimum number of bytes saved when a non-greedy match is used
     unsigned int  minImprovement;
 
     /// maximum number of dictionary entries
     unsigned int  maxDictionary;
-    //unsigned int minTokens;
     /// maximum number of tokens per block (huge values severely affect compression speed)
     unsigned int  maxTokens;
     /// if true then non-greedy matching is allowed to analyze a string of identical bytes
     bool splitRuns;
+
+    /// alignment
+    unsigned int alignment;
+
+    /// read-only access to m_best (gives small speed up for final pass when emitBitStream=true)
+    bool readOnlyBest;
+    /// don't recompute non-greedy infos when greedy search found no greedy matches
+    bool avoidNonGreedyAgain;
   };
 
   /// optimize a single block and update results in m_best
@@ -69,7 +65,7 @@ public:
 
 private:
   /// add string at m_data[from...from+length] to the dictionary and return its code
-  short        addCode  (unsigned int from, unsigned int length);
+  int          addCode  (unsigned int from, unsigned int length);
   /// return length of longest match, beginning at m_data[from], limited to maxLength
   unsigned int findMatch(unsigned int from, unsigned int maxLength);
 
@@ -77,6 +73,10 @@ private:
   static void          add(BitStream& stream, unsigned int token, unsigned char numBits);
   /// get minimum number of bits to represent token
   static unsigned char getMinBits(unsigned int token);
+
+  // ----- debugging code -----
+  RawData debugDecode(int code) const;
+  int     findCode   (unsigned int from, unsigned int maxLength) const;
 
   /// uncompressed data
   RawData m_data;
@@ -90,22 +90,32 @@ private:
     /// current block: number of bits of compressed output
     unsigned int bits;
     /// this plus all following blocks: total number of bits
-    unsigned int totalBits;
+    unsigned long long totalBits;
     /// current block: number of LZW codes
     unsigned int tokens;
+    /// number of non-greedy matches
+    unsigned int nongreedy;
     /// true if block's last match isn't greedy
     bool         partial;
 
     BestBlock()
-    : length(0), bits(0), totalBits(0), tokens(0), partial(false)
+    : length(0), bits(0), totalBits(0),
+      tokens(0), nongreedy(0), partial(false)
     {}
   };
   /// all block of compressed data where m_best[x] is the optimum block (regarding all following blocks) which starts at input byte x
   std::vector<BestBlock> m_best;
 
   /// for each LZW code store the LZW codes of its children (which is the same as its parent plus one byte, -1 => undefined/no child)
-  typedef std::vector<std::array<short, 256> > Dictionary;
-  Dictionary   m_dictionary;
+  typedef std::vector<std::array<int, 256> > Dictionary;
+  Dictionary    m_dictionary;
   /// number of valid entries in m_dictionary
-  unsigned int m_dictSize;
+  unsigned int  m_dictSize;
+  /// maximum number of codes in the dictionary
+  unsigned int  m_maxDictionary;
+  /// GIF = 12, LZW = 16
+  unsigned char m_maxCodeLength;
+
+  /// true, if encode as GIF
+  bool          m_isGif;
 };

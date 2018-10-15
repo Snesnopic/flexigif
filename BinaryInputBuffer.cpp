@@ -9,7 +9,7 @@
 #include <cassert>
 
 /// read from file
-BinaryInputBuffer::BinaryInputBuffer(const std::string& filename, bool preloadCompleteFile)
+BinaryInputBuffer::BinaryInputBuffer(const std::string& filename)
 : m_stream(),
   m_read(0),
   m_bitsLeft(0),
@@ -47,6 +47,13 @@ unsigned int BinaryInputBuffer::getNumBytesRead() const
 }
 
 
+/// get number of bits  still available
+unsigned int BinaryInputBuffer::getNumBitsLeft() const
+{
+  return m_bitsLeft;
+}
+
+
 /// true, if no bits left
 bool BinaryInputBuffer::empty() const
 {
@@ -58,6 +65,7 @@ bool BinaryInputBuffer::empty() const
 unsigned int BinaryInputBuffer::peekBits(unsigned char numBits)
 {
   assert(numBits <= 16);
+  assert(numBits <= m_bitsLeft);
 
   // move 8 bits from stream to buffer
   while (m_bitBufferSize < numBits)

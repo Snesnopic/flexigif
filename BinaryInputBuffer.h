@@ -14,11 +14,13 @@
 class BinaryInputBuffer
 {
 public:
-  /// read from file (it's often faster to pre-load the complete file)
-  explicit BinaryInputBuffer(const std::string& filename, bool preloadCompleteFile = false);
+  /// read from file
+  explicit BinaryInputBuffer(const std::string& filename);
 
   /// get number of bytes read so far
   unsigned int   getNumBytesRead() const;
+  /// get number of bits  still available
+  unsigned int   getNumBitsLeft()  const;
   /// true, if no bits left
   bool           empty()           const;
 

@@ -6,16 +6,15 @@
 // official GIF spec: https://www.w3.org/Graphics/GIF/spec-gif89a.txt
 
 #include "GifImage.h"
+#include "LzwDecoder.h"
 
 #include <fstream>
+
+#define ALLOW_VERBOSE
+#ifdef  ALLOW_VERBOSE
 #include <iostream>
 #include <iomanip>
-
-namespace
-{
-  /// placeholder for "no parent code"
-  const int NoPrevious = -1;
-}
+#endif
 
 // statics
 bool GifImage::verbose = false;
@@ -35,9 +34,7 @@ GifImage::GifImage(const std::string& filename)
   m_isAnimated(false),
   m_globalColorMap(),
   m_input(filename),
-  m_bitsLeftInCurrentBlock(0),
-  m_frames(),
-  m_numBitsOriginalLZW(0)
+  m_frames()
 {
   try
   {
@@ -48,14 +45,18 @@ GifImage::GifImage(const std::string& filename)
     parseSignature();
     parseGlobalDescriptor();
 
+#ifdef ALLOW_VERBOSE
     if (verbose)
       std::cout << "'" << filename << "' image size " << m_width << "x" << m_height << ", " << (1 << m_colorDepth) << " colors" << std::endl;
+#endif
 
     // copy global header
     size_t numBytesHeader = m_input.getNumBytesRead();
     std::ifstream rawFile(filename.c_str(), std::ios::in | std::ios::binary);
     m_rawHeader.resize(numBytesHeader);
     rawFile.read((char*)&m_rawHeader[0], numBytesHeader);
+
+    unsigned int totalLzwBits = 0;
 
     // decompress LZW
     while (true)
@@ -67,8 +68,10 @@ GifImage::GifImage(const std::string& filename)
       if (marker == 0x3B)
         break;
 
+#ifdef ALLOW_VERBOSE
       if (verbose)
         std::cout << "decompress frame " << (m_frames.size() + 1) << ": ";
+#endif
 
       Frame frame;
 
@@ -83,7 +86,14 @@ GifImage::GifImage(const std::string& filename)
       rawFile.read((char*)&frame.rawHeader[0], frameHeaderSize);
 
       // decode LZW stream
-      decompress(frame);
+      unsigned char minCodeSize = m_input.getByte();
+      unsigned char maxCodeSize = 12; // constant value according to spec
+      LzwDecoder::verbose = GifImage::verbose;
+      LzwDecoder lzw(m_input, true, minCodeSize, maxCodeSize, m_width * m_height);
+      frame.pixels     = lzw.getBytes();
+      frame.codeSize   = lzw.getCodeSize();
+      totalLzwBits    += lzw.getNumCompressedBits();
+      frame.numLzwBits = lzw.getNumCompressedBits();
 
       // yeah, finished another frame ...
       m_frames.push_back(frame);
@@ -96,12 +106,21 @@ GifImage::GifImage(const std::string& filename)
     if (!m_input.empty() != 0)
       throw "there is still some data left ...";
 
+#ifdef ALLOW_VERBOSE
     if (verbose)
-      std::cout << m_frames.size() << " frame(s), " << m_numBitsOriginalLZW << " bits, " << m_frames.front().pixels.size() << " pixels plus " << numBytesHeader << " header bytes" << std::endl;
+    {
+      const char* frames = (m_frames.size() == 1) ? "frame" : "frames";
+      std::cout << m_frames.size() << " " << frames << ", " << totalLzwBits << " bits, " << m_frames.front().pixels.size() << " pixels plus " << numBytesHeader << " header bytes" << std::endl;
+    }
+#endif
   }
   catch (const char* e)
   {
+#ifdef ALLOW_VERBOSE
     std::cout << "ERROR: " << (e ? e : "(unknown exception)") << std::endl;
+#else
+    throw;
+#endif
   }
 }
 
@@ -193,7 +212,7 @@ unsigned int GifImage::writeOptimized(const std::string& filename, const std::ve
 
 
 /// for debugging only: store image data in PPM format
-void GifImage::dumpPpm(const std::string& filename, unsigned int frame) const
+bool GifImage::dumpPpm(const std::string& filename, unsigned int frame) const
 {
   const Frame& current = m_frames.at(frame);
   if (current.offsetLeft != 0   ||
@@ -204,6 +223,9 @@ void GifImage::dumpPpm(const std::string& filename, unsigned int frame) const
 
   // header
   std::ofstream file(filename.c_str(), std::ios::out | std::ios::binary);
+  if (!file)
+    return false;
+
   file << "P6\n"
        << m_width << " " << m_height << "\n"
        << "255\n";
@@ -222,6 +244,8 @@ void GifImage::dumpPpm(const std::string& filename, unsigned int frame) const
          << color.green
          << color.blue;
   }
+
+  return file.good();
 }
 
 
@@ -458,6 +482,7 @@ void GifImage::parseLocalDescriptor(Frame& frame)
   if (!hasLocalColorMap)
     sizeLocalColorMap = 0;
 
+#ifdef ALLOW_VERBOSE
   if (verbose)
   {
     std::cout << frame.width << "x" << frame.height << " located at " << frame.offsetLeft << "x" << frame.offsetTop;
@@ -466,6 +491,7 @@ void GifImage::parseLocalDescriptor(Frame& frame)
     if (hasLocalColorMap)
       std::cout << ", local color map size=" << sizeLocalColorMap;
   }
+#endif
 
   // copy RGB colors
   frame.localColorMap.resize(sizeLocalColorMap);
@@ -490,268 +516,10 @@ void GifImage::parseTerminator()
 }
 
 
-/// convert code to bytes and store in buffer
-void GifImage::decode(Bytes& buffer, short code, const std::vector<BackReference>& lut) const
-{
-  // single byte: exists in lookup table only
-  if (lut[code].length == 1)
-  {
-    buffer.push_back(lut[code].last);
-    return;
-  }
-
-  // old iterative decoder
-  short length = lut[code].length;
-  // resize buffer
-  buffer.resize(buffer.size() + length);
-  unsigned char* pos = &buffer[buffer.size() - 1];
-  // copy bytes, step backwards
-  while (length-- > 0)
-  {
-    *pos-- = lut[code].last;
-    code   = lut[code].previous;
-  }
-
-  /*
-  // old recursive decoder - short code, no need to access output stream and smaller LUT, too
-  if (code == NoPrevious)
-    return;
-  // add pixels in reverse ("when coming back from recursion")
-  decode(buffer, lut[code].previous, lut);
-  buffer.push_back(lut[code].last);
-  */
-}
-
-
-/// decompress data
-void GifImage::decompress(Frame& frame)
-{
-  const unsigned char minCodeSize = m_input.getByte();
-  const unsigned char maxCodeSize = 12;
-  frame.codeSize = minCodeSize;
-  if (verbose)
-    std::cout << ", " << (int)minCodeSize << " bits" << std::endl;
-
-  // special codes
-  const unsigned short clear       = 1 << minCodeSize;
-  const unsigned short endOfStream = clear + 1;
-  const unsigned short maxColor    = clear - 1;
-  const unsigned short MaxToken    = 1 << maxCodeSize;
-
-  /// temporary look-up table for decompression
-  std::vector<BackReference> lut(endOfStream + 1);
-  lut.reserve(MaxToken);
-  // set initial contents
-  for (unsigned short i = 0; i <= maxColor; i++)
-  {
-    lut[i].previous = NoPrevious;
-    lut[i].last     = (unsigned char)i;
-    lut[i].length   = 1;
-    lut[i].pos      = NoPrevious;
-  }
-
-  unsigned char codeSize = minCodeSize + 1;
-
-  m_bitsLeftInCurrentBlock = 0;
-
-  // delete old data
-  Bytes& pixels = frame.pixels;
-  pixels.reserve(m_width * m_height);
-
-  // pass through first token
-  short prevToken = NoPrevious;
-  short token = getLzwBits(codeSize);
-  while (token == clear)
-    token = getLzwBits(codeSize);
-
-  if (token >= (short)lut.size())
-  {
-    std::cerr << "found initial token " << token << " but only " << lut.size() << " dictionary entries" << std::endl;
-    throw "invalid token";
-  }
-
-  if (token != endOfStream)
-    pixels.push_back((unsigned char)token);
-
-  // counters
-  unsigned int numTokensTotal = 1;
-  unsigned int numTokensBlock = 1;
-  unsigned int numBitsBlock   = codeSize;
-  unsigned int lastFrameSize  = 0;
-
-  while (token != endOfStream)
-  {
-    // one more bit per code ?
-    unsigned int powerOfTwo = 1 << codeSize;
-    if (lut.size() == powerOfTwo && codeSize < maxCodeSize)
-      codeSize++;
-
-    // next token
-    prevToken = token;
-    token = getLzwBits(codeSize);
-    if (token > (short)lut.size())
-    {
-      std::cerr << "found token " << token << " (" << (int)codeSize << " bits, "
-                << "pixel " << pixels.size() << ") but only " << lut.size() << " dictionary entries" << std::endl;
-      throw "invalid token";
-    }
-
-    numTokensTotal++;
-    numTokensBlock++;
-    numBitsBlock += codeSize;
-
-    // reset dictionary ?
-    bool reset = false;
-    while (token == clear)
-    {
-      if (verbose)
-        std::cout << "restart @ "   << m_numBitsOriginalLZW
-                  << "    \tbits=+" << numBitsBlock
-                  << "  \tpixels=+" << (pixels.size() - lastFrameSize)
-                  << std::setprecision(3)
-                  << "\tbits/pix="  << numBitsBlock / float(pixels.size() - lastFrameSize)
-                  << "\ttokens=+"   << numTokensBlock << "/" << numTokensTotal
-                  << "  \tdict="    << lut.size() << std::endl;
-
-      // delete all codes with 2+ bytes
-      lut.resize(endOfStream + 1);
-      codeSize = minCodeSize + 1;
-
-      // fetch first token
-      prevToken = NoPrevious;
-      token = getLzwBits(codeSize);
-
-      // counters
-      numTokensBlock = 1;
-      numBitsBlock   = codeSize;
-      lastFrameSize  = (unsigned int)pixels.size();
-
-      // copy first token to output
-      if (token > maxColor)
-        throw "block starts with an undefined color";
-      pixels.push_back((unsigned char)token);
-
-      reset = true;
-    }
-
-    if (reset)
-      continue;
-
-    // done ?
-    if (token == endOfStream)
-      break;
-
-    // new LZW code
-    BackReference add;
-    add.previous = prevToken;
-    add.length   = lut[prevToken].length + 1;
-    add.pos      = (unsigned int)pixels.size();
-
-    // look up token in dictionary
-    if (token >= (short)lut.size())
-    {
-      // broken stream ?
-      if (token != lut.size())
-        throw "unknown token found";
-      if (lut.size() >= MaxToken)
-        throw "dictionary too large";
-
-      // unknown token:
-      // output LAST + LAST[0]
-      // add    LAST + LAST[0]
-      decode(pixels, prevToken, lut);
-      add.last = pixels[add.pos];
-      pixels.push_back(add.last);
-    }
-    else
-    {
-      // known token:
-      // output TOKEN
-      // add    LAST + TOKEN[0]
-      // add new chunk to table (but no more than 2^12)
-      decode(pixels, token, lut);
-      add.last = pixels[add.pos];
-    }
-
-    // add LZW code to the dictionary:
-    // the if-condition is required in case the dictionary is full and there hasn't been a clear-token
-    if (lut.size() < MaxToken)
-      lut.push_back(add);
-  }
-
-  if (verbose)
-    std::cout << "finish  @ "   << m_numBitsOriginalLZW
-              << "    \tbits=+" << numBitsBlock
-              << "  \tpixels=+" << (pixels.size() - lastFrameSize)
-              << std::setprecision(3)
-              << "\tbits/pix="  << numBitsBlock / float(pixels.size() - lastFrameSize)
-              << "\ttokens=+"   << numTokensBlock << "/" << numTokensTotal
-              << "  \tdict="    << lut.size() << std::endl;
-
-  // skip remaining bits
-  unsigned int unusedBits = m_bitsLeftInCurrentBlock;
-  if (unusedBits >= 8)
-  {
-    std::cerr << "too many bits left in current block (" << unusedBits << ")" << std::endl;
-    while (unusedBits > 8)
-    {
-      getLzwBits(8);
-      unusedBits -= 8;
-    }
-  }
-  token = getLzwBits(unusedBits);
-
-  // a zero-sized block must follow
-  if (m_input.getByte() != 0)
-    throw "LZW data is not properly terminated";
-
-  // don't include the "garbage" bits in the final count
-  m_numBitsOriginalLZW -= unusedBits;
-
-  // okay, we're done !
-}
-
-
 /// read 16 bits, little endian
 unsigned short GifImage::getWord()
 {
   unsigned short low  = m_input.getByte();
   unsigned short high = m_input.getByte();
   return low + (high << 8);
-}
-
-
-/// read bits from current LZW block, start with next block if needed
-short GifImage::getLzwBits(unsigned char numBits)
-{
-  m_numBitsOriginalLZW += numBits;
-
-  // enough bits available in this block
-  if (numBits <= m_bitsLeftInCurrentBlock)
-  {
-    m_bitsLeftInCurrentBlock -= numBits;
-    return m_input.getBits(numBits);
-  }
-
-  // cross block border
-  short low = 0;
-  unsigned char shift = 0;
-  // fetch all bits from current block ("low" bits of the token)
-  if (m_bitsLeftInCurrentBlock > 0)
-  {
-    low      = m_input.getBits(m_bitsLeftInCurrentBlock);
-    shift    = m_bitsLeftInCurrentBlock;
-    numBits -= m_bitsLeftInCurrentBlock;
-  }
-
-  // read size of new block
-  m_bitsLeftInCurrentBlock = 8 * m_input.getByte();
-  if (m_bitsLeftInCurrentBlock < numBits)
-    throw "too few bits available in unlzw";
-
-  // and get remaining bits ("high" bits)
-  short high = m_input.getBits(numBits) << shift;
-  m_bitsLeftInCurrentBlock -= numBits;
-
-  return low | high;
 }

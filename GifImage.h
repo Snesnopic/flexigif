@@ -19,6 +19,7 @@ public:
   // -------------------- data types --------------------
   /// a continuous block of bytes
   typedef std::vector<unsigned char> Bytes;
+
   /// RGB color
   struct Color
   {
@@ -65,6 +66,9 @@ public:
     unsigned int  posInterlaced;
     /// local color map, stored
     std::vector<Color> localColorMap;
+
+    /// original LZW size (in bits)
+    unsigned int  numLzwBits;
   };
 
   // -------------------- methods --------------------
@@ -86,7 +90,7 @@ public:
   void setInterlacing(bool makeInterlaced);
 
   /// for debugging only: store image data in PPM format
-  void dumpPpm(const std::string& filename, unsigned int frame = 0) const;
+  bool dumpPpm(const std::string& filename, unsigned int frame = 0) const;
 
   /// show debug output
   static bool verbose;
@@ -103,25 +107,8 @@ private:
   /// final bytes of the image
   void parseTerminator();
 
-  /// decompress data
-  void decompress          (Frame& frame);
-
   /// read 16 bits from m_input, little endian
   unsigned short getWord();
-  /// read bits from current LZW block, start with next block if needed
-  short getLzwBits(unsigned char numBits);
-
-  /// tree node for an LZW code: its parent code and its last byte
-  struct BackReference
-  {
-    short length;   // match length
-    short previous; // code of parent (contains everything except for the last byte), if negative then there is no parent
-    unsigned char last; // last byte of the match
-
-    int   pos;      // position of a match in the output stream (often there are several candidates)
-  };
-  /// convert code to bytes and store in buffer
-  void decode(Bytes& buffer, short code, const std::vector<BackReference>& lut) const;
 
   /// the header will remain untouched
   Bytes         m_rawHeader;
@@ -152,14 +139,8 @@ private:
   std::vector<Color> m_globalColorMap;
 
   /// simple wrapper to read file bit-wise
-  BinaryInputBuffer m_input;
-
-  /// LZW data is split in blocks, keep track of the remaining bits in the current block
-  unsigned int  m_bitsLeftInCurrentBlock;
+  BinaryInputBuffer  m_input;
 
   /// decompressed frames (indices for local/global color map)
   std::vector<Frame> m_frames;
-
-  /// total number of bits of original LZW compressed image (without block lengths)
-  unsigned int  m_numBitsOriginalLZW;
 };
