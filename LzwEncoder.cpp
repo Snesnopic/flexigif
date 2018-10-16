@@ -169,11 +169,11 @@ LzwEncoder::BitStream LzwEncoder::optimizePartial(unsigned int from, unsigned in
     std::cerr << "optimizePartial is not allowed to start at a non-aligned offset (" << from << ", alignment=" << optimize.alignment << ")" << std::endl;
 #endif
   // no recomputation in second pass of --smart mode if previous non-greedy search was unsuccessful
-  /*if (optimize.greedy                    &&
+  if (optimize.greedy                    &&
       optimize.avoidNonGreedyAgain       &&
       m_best[fromAligned].nongreedy == 0 &&
       m_best[fromAligned].length    >  0)
-    return result;*/
+    return result;
 
   // special codes
   const unsigned int clear       = 1 << optimize.minCodeSize;
@@ -340,8 +340,8 @@ LzwEncoder::BitStream LzwEncoder::optimizePartial(unsigned int from, unsigned in
     // save cost information only on aligned addresses (except for the last bytes)
     if (optimize.alignment > 1 && numBytes % optimize.alignment != 0)
     {
-      if (!isFinal)
-        continue;
+      //if (!isFinal)
+        //continue;
       if (!isLastByte)
         continue;
     }
@@ -463,10 +463,10 @@ LzwEncoder::BitStream LzwEncoder::optimizePartial(unsigned int from, unsigned in
   }
 
   // error checking
-  if (m_best[fromAligned].length == 0 && m_isGif)
+  if (m_best[fromAligned].length == 0)
   {
 #ifdef ALLOW_VERBOSE
-    std::cerr << "current block didn't yield any optimization infos" << std::endl;
+    //std::cerr << "current block didn't yield any optimization infos" << std::endl;
 #endif
   }
 

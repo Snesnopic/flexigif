@@ -18,7 +18,7 @@ namespace
 {
   // ----- constants -----
   /// program version
-  const char* Version = "2018.10a";
+  const char* Version = "2018.10b";
   /// return codes
   enum ReturnCode
   {
@@ -45,6 +45,7 @@ namespace
     LzwMaxToken      = 100000,
     GifMaxDictionary =   4096,
     LzwMaxDictionary =  65536,
+    GifMaxDictionaryCompatible = GifMaxDictionary - 3, // 4093
     Alignment        =      1,
     MinImprovement   =      1,
     MinNonGreedy     =      2
@@ -290,7 +291,7 @@ int main(int argc, char** argv)
     // enhance compatibility
     if (currentShort == 'c' || current == "--compatible")
     {
-      optimize.maxDictionary = 4093;
+      optimize.maxDictionary = GifMaxDictionaryCompatible; // 4093
       optimize.greedy        = true;
       optimize.startWithClearCode = true;
       continue;
@@ -795,7 +796,13 @@ int main(int argc, char** argv)
       // get LZW bytes
       const std::vector<unsigned char>& bytes = lzw.getData();
       LzwEncoder encoded(bytes, isGif);
-      optimize.minCodeSize = 8; // always the full ASCII alphabet
+
+      // adjust optimizer:
+      // always the full ASCII alphabet
+      optimize.minCodeSize = 8;
+      // dictionary limit is 2^16 instead of 2^12
+      if (optimize.maxDictionary == GifMaxDictionary || optimize.maxDictionary == GifMaxDictionaryCompatible)
+        optimize.maxDictionary = LzwMaxDictionary; // 0 is an option, too, ... it disables the limit check
 
       if (verbose)
         std::cout << std::endl << "===== compression in progress ... =====" << std::endl;
