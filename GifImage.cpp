@@ -215,9 +215,7 @@ unsigned int GifImage::writeOptimized(const std::string& filename, const std::ve
 bool GifImage::dumpPpm(const std::string& filename, unsigned int frame) const
 {
   const Frame& current = m_frames.at(frame);
-  if (current.offsetLeft != 0   ||
-      current.offsetTop  != 0   ||
-      current.width  != m_width ||
+  if (current.width  != m_width ||
       current.height != m_height)
     throw "PPM for partial frames not supported yet";
 
@@ -236,7 +234,7 @@ bool GifImage::dumpPpm(const std::string& filename, unsigned int frame) const
     colorMap[i] = current.localColorMap[i];
 
   // convert indices to RGB
-  const Bytes& pixels = m_frames[frame].pixels;
+  const Bytes& pixels = current.pixels;
   for (unsigned int i = 0; i < pixels.size(); i++)
   {
     Color color = colorMap[pixels[i]];
@@ -249,13 +247,28 @@ bool GifImage::dumpPpm(const std::string& filename, unsigned int frame) const
 }
 
 
+/// for debugging only: store indices
+bool GifImage::dumpIndices(const std::string& filename, unsigned int frame) const
+{
+  const Frame& current = m_frames.at(frame);
+  if (current.width  != m_width ||
+      current.height != m_height)
+    throw "dumping indices of partial frames not supported yet";
+
+  // current.pixels are a consecutive memory block, just dump to disk
+  std::ofstream file(filename.c_str(), std::ios::out | std::ios::binary);
+  file.write((const char*)&current.pixels[0], current.pixels.size());
+  return file.good();
+}
+
+
 /// convert from non-interlaced to interlaced (and vice versa)
 void GifImage::setInterlacing(bool makeInterlaced)
 {
   if (m_frames.size() != 1)
     throw "code doesn't work yet for animated GIFs";
 
-  unsigned int posInterlaced = m_frames.at(0).posInterlaced;
+  unsigned int posInterlaced = m_frames.front().posInterlaced;
   if (posInterlaced == 0)
     throw "interlaced bit not found";
 

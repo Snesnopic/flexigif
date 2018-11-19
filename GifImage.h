@@ -91,6 +91,8 @@ public:
 
   /// for debugging only: store image data in PPM format
   bool dumpPpm(const std::string& filename, unsigned int frame = 0) const;
+  /// for debugging only: store indices
+  bool dumpIndices(const std::string& filename, unsigned int frame = 0) const;
 
   /// show debug output
   static bool verbose;

@@ -18,7 +18,7 @@ namespace
 {
   // ----- constants -----
   /// program version
-  const char* Version = "2018.10b";
+  const char* Version = "2018.11a";
   /// return codes
   enum ReturnCode
   {
@@ -87,6 +87,7 @@ void help(const std::string& errorMsg = "", int errorCode = NoError, bool showHe
               << " -b=x  --benchmark=x        benchmark GIF decoder, x stands for the number of iterations (default: x=100)" << std::endl
               << " -y    --immediately        avoid initial clear code and start immediately with compressed data" << std::endl
               //<< "      --ppm=x               store x-th frame in PPM format in OUTPUTFILE" << std::endl
+              //<< "      --indices=x           store x-th frame's indices in OUTPUTFILE" << std::endl
               //<< "      --compress            INPUTFILE isn't compressed yet and OUTPUTFILE will be a .Z file" << std::endl
               //<< "      --decompress          store decompressed contents of INPUTFILE, which must be a .Z file, in OUTPUTFILE" << std::endl
               << " -h    --help               display this help screen" << std::endl
@@ -120,7 +121,8 @@ int main(int argc, char** argv)
   bool smartGreedy = false;
   bool benchmark   = false; // decompress INPUTFILE several times and measure throughput in MB/sec
   unsigned int iterations = 10;  // benchmark only: repeat x times
-  bool showDecompressed = false; // dump a frame in PPM format to STDOUT
+  bool showDecompressed = false; // dump a frame in PPM format to OUTPUTFILE
+  bool showIndices      = false; // dump a frame's indices to OUTPUTFILE
   unsigned int ppmFrame = 0;     // only relevant if showDecompressed is true
   bool compressZ   = false; // decompress INPUTFILE to OUTPUTFILE (.Z format only)
   bool decompressZ = false; // compress INPUTFILE to OUTPUTFILE (.Z format)
@@ -139,7 +141,7 @@ int main(int argc, char** argv)
   optimize.maxTokens           = GifMaxToken;
   optimize.startWithClearCode  = true;
   optimize.readOnlyBest        = false;
-  optimize.avoidNonGreedyAgain = true;
+  optimize.avoidNonGreedyAgain = false;
 
   // parse parameters
   std::string current;
@@ -280,11 +282,11 @@ int main(int argc, char** argv)
     if (currentShort == 'p' || current == "--prettygood")
     {
       smartGreedy             = true;
-      optimize.alignment      = Alignment;
       optimize.greedy         = false;
       optimize.minImprovement = MinImprovement;
       optimize.maxDictionary  = GifMaxDictionary;
       optimize.maxTokens      = GifMaxToken;
+      optimize.avoidNonGreedyAgain = true;
       continue;
     }
 
@@ -446,6 +448,14 @@ int main(int argc, char** argv)
       continue;
     }
 
+    // PPM output of a GIF frame of LZW decompression of Z file (TODO: jsut debugging code, not in public interface yet)
+    if (current == "--indices")
+    {
+      showIndices = true;
+      ppmFrame = hasValue ? value : 1; // first frame by default
+      continue;
+    }
+
     // whoopsie ...
     help("unknown parameter " + current, 1);
   }
@@ -571,19 +581,23 @@ int main(int argc, char** argv)
     }
 
     // store a single frame in PPM format
-    if (showDecompressed)
+    if (showDecompressed || showIndices)
     {
       GifImage gif(input);
 
       // use 0-index internally instead of 1-index
       ppmFrame--;
       if (ppmFrame >= gif.getNumFrames()) // note: if ppmFrame was 0 => -1 => 0xFFFFFF... => a very large number
-        help("please specify a valid frame name.", ParameterOutOfRange);
+        help("please specify a valid frame number", ParameterOutOfRange);
 
-      if (gif.dumpPpm(output, ppmFrame))
-        return NoError;
+      // write PPM (or plain indices)
+      bool ok = false;
+      if (showDecompressed)
+        ok = gif.dumpPpm(output, ppmFrame);
       else
-        return DontOverwrite;
+        ok = gif.dumpIndices(output, ppmFrame);
+
+      return ok ? NoError : DontOverwrite;
     }
 
     // decompress .Z file
@@ -636,6 +650,8 @@ int main(int argc, char** argv)
         std::cout << " --compress";
       if (decompressZ)
         std::cout << " --decompress";
+      if (showIndices)
+        std::cout << " --indices=" << ppmFrame;
       if (showDecompressed)
         std::cout << " --ppm=" << ppmFrame;
 
@@ -733,7 +749,7 @@ int main(int argc, char** argv)
               float elapsed   = (now - start) / float(CLOCKS_PER_SEC);
               float estimated = elapsed * 100 / (percentage + 0.000001f) - elapsed;
 
-              if (elapsed > 3 && numFrames == 1)
+              if (elapsed > 3 && numFrames == 1 && estimated >= 1)
                 std::cout << " (after " << (int)elapsed << "s, about " << (int)estimated << "s left)";
               std::cout << std::flush;
 
@@ -753,7 +769,7 @@ int main(int argc, char** argv)
           }
 
           if (!quiet)
-            std::cout << std::endl;
+            std::cout << "                            " << std::endl;
 
           // final bitstream for current image
           optimized = encoded.optimize(optimize);
@@ -829,7 +845,7 @@ int main(int argc, char** argv)
           float estimated = elapsed * 100 / (percentage + 0.000001f) - elapsed;
 
           std::cout << "    \r" << (int)percentage << "% done";
-          if (elapsed > 3)
+          if (elapsed > 3 && estimated >= 1)
             std::cout << " (after " << (int)elapsed << "s, about " << (int)estimated << "s left)";
           std::cout << std::flush;
 
@@ -841,7 +857,7 @@ int main(int argc, char** argv)
       }
 
       if (!quiet)
-        std::cout << std::endl;
+        std::cout << "                            " << std::endl;
 
       // write to disk
       optimized = encoded.optimize(optimize);

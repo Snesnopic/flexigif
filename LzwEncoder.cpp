@@ -166,11 +166,15 @@ LzwEncoder::BitStream LzwEncoder::optimizePartial(unsigned int from, unsigned in
   unsigned int fromAligned = from / optimize.alignment;
 #ifdef ALLOW_VERBOSE
   if (from % optimize.alignment != 0)
+  {
     std::cerr << "optimizePartial is not allowed to start at a non-aligned offset (" << from << ", alignment=" << optimize.alignment << ")" << std::endl;
+    throw "non-aligned block start is forbidden";
+  }
 #endif
-  // no recomputation in second pass of --smart mode if previous non-greedy search was unsuccessful
+  // no recomputation in second pass of --prettygood mode if previous non-greedy search was unsuccessful
   if (optimize.greedy                    &&
       optimize.avoidNonGreedyAgain       &&
+     !emitBitStream                      &&
       m_best[fromAligned].nongreedy == 0 &&
       m_best[fromAligned].length    >  0)
     return result;
@@ -466,7 +470,8 @@ LzwEncoder::BitStream LzwEncoder::optimizePartial(unsigned int from, unsigned in
   if (m_best[fromAligned].length == 0)
   {
 #ifdef ALLOW_VERBOSE
-    //std::cerr << "current block didn't yield any optimization infos" << std::endl;
+    //std::cerr <<  << std::endl;
+    //throw "current block didn't yield any optimization infos";
 #endif
   }
 
@@ -532,7 +537,7 @@ LzwEncoder::BitStream LzwEncoder::merge(std::vector<unsigned int> restarts, Opti
 
   // verbose mode displays garbage if using predefined block sizes
   bool verbose = optimize.verbose;
-  if (m_best[0].bits == 0)
+  if (m_best.empty() || m_best[0].bits == 0)
     verbose = false;
 
   unsigned int pos = 0;
@@ -543,14 +548,24 @@ LzwEncoder::BitStream LzwEncoder::merge(std::vector<unsigned int> restarts, Opti
       continue;
 
     bool isFinal = (i == restarts.size() - 1);
-    unsigned int length  = restarts[i] - pos;
+    unsigned int length = restarts[i] - pos;
 
     // switch to faster settings
-    optimize.greedy       = (m_best[pos / optimize.alignment].nongreedy == 0); // speed-up if non-greedy search was enabled but not successful in this block
+    if (!m_best.empty())
+    {
+      optimize.greedy = (m_best[pos / optimize.alignment].nongreedy == 0); // speed-up if non-greedy search was enabled but not successful in this block
+      if (optimize.greedy)
+        optimize.avoidNonGreedyAgain = true;
+    }
     optimize.readOnlyBest = true;
 
     // compute current block
     BitStream block = optimizePartial(pos, length, true, isFinal, optimize);
+    if (block.empty() && length > 0)
+    {
+      std::cerr << "internal error, block @ " << pos << " with length " << length << " is empty" << std::endl;
+      throw "optimization failed due to an internal error";
+    }
     // add to previous stuff
     result.insert(result.end(), block.begin(), block.end());
 
