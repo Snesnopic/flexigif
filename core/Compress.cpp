@@ -2,6 +2,7 @@
 // Compress.cpp
 // Copyright (c) 2018 Stephan Brumme. All rights reserved.
 // see https://create.stephan-brumme.com/smallzwflexigif-lossless-gif-lzw-optimization/
+//
 
 // I couldn't find a proper spec of the .Z file format
 // my code is loosely based on GZIP's LZW implementation
@@ -9,31 +10,30 @@
 // other resources:
 // https://wiki.wxwidgets.org/Development:_Z_File_Format
 // https://www.ioccc.org/2015/mills2/hint.html
+//
 
-#include "Compress.h"
-#include "LzwDecoder.h"
-
+#include "Compress.hpp"
+#include "LzwDecoder.hpp"
 #include <fstream>
+#include <stdexcept>
 
-#define ALLOW_VERBOSE
 #ifdef  ALLOW_VERBOSE
 #include <iostream>
 #include <iomanip>
 #endif
 
-// statics
-bool Compress::verbose = false;
 
 /// load file
-Compress::Compress(const std::string& filename, bool loadAsUncompressedIfWrongMagicBytes)
+Compress::Compress(const std::string& filename, bool loadAsUncompressedIfWrongMagicBytes, bool verbose)
 : m_settings(0),
   m_input(filename),
-  m_data()
+  m_data(),
+  m_verbose(verbose)
 {
   try
   {
     if (m_input.empty())
-      throw "file not found or empty";
+      throw std::runtime_error("file not found or empty");
 
     // check magic bytes
     bool isZ = (m_input.getByte() == MagicByte1);
@@ -46,47 +46,36 @@ Compress::Compress(const std::string& filename, bool loadAsUncompressedIfWrongMa
       m_settings = m_input.getByte();
       // default format is "block mode", where the highest bit is set
       if ((m_settings & 0x80) == 0)
-        throw "only .Z block mode supported";
+        throw std::runtime_error("only .Z block mode supported");
       // unused bits, must be zero
       if ((m_settings & 0x60) != 0)
-        throw "unknown .Z format flag found";
+        throw std::runtime_error("unknown .Z format flag found");
 
       // maximum bits per LZW code, almost always 16
-      unsigned char maxBits = m_settings & 0x1F;
+      uint8_t maxBits = m_settings & 0x1F;
 
-      // get filesize
-      std::fstream in(filename.c_str(), std::ios::in | std::ios::binary);
-      in.seekg(0, in.end);
-      unsigned int filesize = (unsigned int)in.tellg();
+      // get filesize from the loaded buffer size
+      unsigned int filesize = m_input.getBuffer().size();
       unsigned int expected = 3 * filesize; // crude heuristic for size of uncompressed data
-      in.close();
 
       // and decompress !
-      LzwDecoder::verbose = Compress::verbose;
-      LzwDecoder lzw(m_input, false, 8, maxBits, expected);
+      LzwDecoder lzw(m_input, false, 8, maxBits, expected, m_verbose);
       m_data = lzw.getBytes();
     }
     else
     {
       // should it have a .Z file ?
       if (!loadAsUncompressedIfWrongMagicBytes)
-        throw "file is not a .Z compressed file (magic bytes don't match)";
+        throw std::runtime_error("file is not a .Z compressed file (magic bytes don't match)");
 
-      // just read from disk
-      std::fstream in(filename.c_str(), std::ios::in | std::ios::binary);
-      // get filesize
-      in.seekg(0, in.end);
-      size_t numBytes = (size_t)in.tellg();
-      // allocate memory and read everything at once
-      m_data.resize(numBytes);
-      in.seekg(0, in.beg);
-      in.read((char*)&m_data[0], numBytes);
+      // just read from the already loaded memory buffer!
+      m_data = m_input.getBuffer();
     }
   }
-  catch (const char* e)
+  catch (const std::exception& e)
   {
 #ifdef ALLOW_VERBOSE
-    std::cout << "ERROR: " << (e ? e : "(unknown exception)") << std::endl;
+    std::cout << "ERROR: " << e.what() << std::endl;
 #endif
   }
 }
@@ -107,8 +96,8 @@ unsigned int Compress::writeOptimized(const std::string& filename, const std::ve
   while (pos < bits.size())
   {
     // create one byte
-    unsigned char oneByte = 0;
-    for (unsigned char bit = 0; bit < 8; bit++, pos++)
+    uint8_t oneByte = 0;
+    for (uint8_t bit = 0; bit < 8; bit++, pos++)
       if (pos < bits.size() && bits[pos])
         oneByte |= 1 << bit;
 
@@ -134,6 +123,6 @@ const Compress::Bytes& Compress::getData() const
 bool Compress::dump(const std::string& filename) const
 {
   std::ofstream file(filename.c_str(), std::ios::out | std::ios::binary);
-  file.write((char*)&m_data[0], m_data.size());
+  file.write(reinterpret_cast<const char*>(m_data.data()), m_data.size());
   return file.good();
 }

@@ -2,17 +2,20 @@
 // flexigif.cpp
 // Copyright (c) 2018 Stephan Brumme. All rights reserved.
 // see https://create.stephan-brumme.com/flexigif-lossless-gif-lzw-optimization/
+//
 
-#include "GifImage.h"
-#include "Compress.h"
-#include "LzwDecoder.h"
-#include "LzwEncoder.h"
+#include "GifImage.hpp"
+#include "Compress.hpp"
+#include "LzwDecoder.hpp"
+#include "LzwEncoder.hpp"
 
 #include <vector>
 #include <iostream>
 #include <iomanip>
 #include <cstdlib>
-#include <ctime>
+#include <chrono>
+#include <fstream>
+#include <stdexcept>
 
 namespace
 {
@@ -239,9 +242,6 @@ int main(int argc, char** argv)
 
       verbose             = true;
       optimize.verbose    = true;
-      GifImage::verbose   = true;
-      Compress::verbose   = true;
-      LzwDecoder::verbose = true;
       continue;
     }
 
@@ -440,7 +440,7 @@ int main(int argc, char** argv)
       continue;
     }
 
-    // PPM output of a GIF frame of LZW decompression of Z file (TODO: jsut debugging code, not in public interface yet)
+    // PPM output of a GIF frame of LZW decompression of Z file
     if (current == "--ppm")
     {
       showDecompressed = true;
@@ -448,7 +448,7 @@ int main(int argc, char** argv)
       continue;
     }
 
-    // PPM output of a GIF frame of LZW decompression of Z file (TODO: jsut debugging code, not in public interface yet)
+    // plain indices output
     if (current == "--indices")
     {
       showIndices = true;
@@ -486,7 +486,7 @@ int main(int argc, char** argv)
     // show GIF/LZW infos about input file
     if (inputInfo)
     {
-      if ( input .empty())
+      if (input.empty())
         help("no filename provided", MissingParameter, false);
       if (!output.empty())
         help("too many filenames provided (accepting only one)", MoreThanTwoFilenames, false);
@@ -494,13 +494,11 @@ int main(int argc, char** argv)
       // just load and parse
       if (isGif)
       {
-        GifImage::verbose = true;
-        GifImage info(input);
+        GifImage info(input, true);
       }
       else
       {
-        Compress::verbose = true;
-        Compress info(input);
+        Compress info(input, false, true);
       }
       return NoError;
     }
@@ -514,7 +512,7 @@ int main(int argc, char** argv)
       std::cout << "benchmarking '" << input << "' ..." << std::endl
                 << "decoding file, " << iterations << " iterations" << std::endl;
 
-      clock_t start = clock();
+      auto start = std::chrono::high_resolution_clock::now();
 
       unsigned int numDecodedFrames = 0;
       unsigned long long numPixels  = 0;
@@ -524,7 +522,7 @@ int main(int argc, char** argv)
         if (isGif)
         {
           // parse file
-          GifImage gif(input);
+          GifImage gif(input, verbose);
 
           // error during decoding
           if (gif.getNumFrames() == 0)
@@ -536,21 +534,21 @@ int main(int argc, char** argv)
             numPixels += gif.getFrame(frame).pixels.size();
 
           // disable verbose output for the 2..n iteration
-          GifImage::verbose = false;
+          verbose = false;
         }
         else
         {
           // parse file
-          Compress lzw(input, compressZ);
+          Compress lzw(input, compressZ, verbose);
           numDecodedFrames++;
           numPixels += lzw.getData().size();
           // disable verbose output for the 2..n iteration
-          Compress::verbose = false;
+          verbose = false;
         }
       }
 
-      clock_t finish   = clock();
-      float seconds    = (finish - start) / float(CLOCKS_PER_SEC);
+      auto finish = std::chrono::high_resolution_clock::now();
+      float seconds = std::chrono::duration<float>(finish - start).count();
       float perFile    = seconds / iterations;
       float perFrame   = seconds / numDecodedFrames;
       float throughput = numPixels / seconds;
@@ -559,7 +557,7 @@ int main(int argc, char** argv)
                   << "per file:   " << std::setw(8) << std::setprecision(6) << perFile  << " seconds" << std::endl;
       if (iterations != numDecodedFrames)
         std::cout << "per frame:  " << std::setw(8) << std::setprecision(6) << perFrame << " seconds" << std::endl;
-      std::cout   << "throughput: " << std::setw(8) << std::setprecision(3) << throughput / 1000000 << " megapixel/second" << std::endl;
+      std::cout   << "throughput: " << std::setw(8) << std::setprecision(3) << throughput / 1000000.0f << " megapixel/second" << std::endl;
       return NoError;
     }
 
@@ -603,7 +601,7 @@ int main(int argc, char** argv)
     // decompress .Z file
     if (decompressZ)
     {
-      Compress lzw(input, compressZ);
+      Compress lzw(input, compressZ, verbose);
       if (lzw.dump(output))
         return NoError;
       else
@@ -612,7 +610,7 @@ int main(int argc, char** argv)
 
     // -------------------- process input --------------------
 
-    clock_t start = clock();
+    auto start = std::chrono::high_resolution_clock::now();
 
     if (!quiet)
       std::cout << "flexiGIF " << Version << ", written by Stephan Brumme" << std::endl;
@@ -664,7 +662,7 @@ int main(int argc, char** argv)
     if (isGif) // ---------- recompress GIF frames ----------
     {
       // load GIF
-      GifImage gif(input);
+      GifImage gif(input, verbose);
 
       // error during decoding ?
       if (gif.getNumFrames() == 0)
@@ -673,8 +671,8 @@ int main(int argc, char** argv)
       // determine minCodeSize, often 8 (up to 256 colors)
       optimize.minCodeSize = 1;
       // look for largest byte in each frame
-      unsigned char maxValue = 0;
-      const unsigned char EightBits = 0x80;
+      uint8_t maxValue = 0;
+      const uint8_t EightBits = 0x80;
       for (unsigned int frame = 0; frame < gif.getNumFrames() && maxValue < EightBits; frame++)
       {
         // get bytes / pixels
@@ -719,7 +717,7 @@ int main(int argc, char** argv)
       {
         // get original LZW bytes
         const GifImage::Frame& current = gif.getFrame(frame);
-        const std::vector<unsigned char>& indices = current.pixels;
+        const std::vector<uint8_t>& indices = current.pixels;
         LzwEncoder encoded(indices, isGif);
         optimize.minCodeSize = current.codeSize;
 
@@ -729,24 +727,25 @@ int main(int argc, char** argv)
         // look for optimal block boundaries
         if (predefinedBlocks.empty())
         {
-          unsigned int lastDisplay = 0;
+          auto lastDisplay = std::chrono::high_resolution_clock::now();
           int pos = (int)indices.size() - 1;
           for (int i = pos; i >= 0; i--)
           {
             // only if block start is aligned
-            if (i % optimize.alignment != 0)
+            if (i % (int)optimize.alignment != 0)
               continue;
 
             // show progress
-            if (!quiet && (i / optimize.alignment) % 8 == 0 && clock() != lastDisplay)
+            auto now = std::chrono::high_resolution_clock::now();
+            float timeSinceLastDisplay = std::chrono::duration<float>(now - lastDisplay).count();
+            if (!quiet && (i / optimize.alignment) % 8 == 0 && timeSinceLastDisplay >= 0.1f) // 100ms
             {
               unsigned int percentage = 100 - (100 * i / indices.size());
               std::cout << "    \rframe " << frame+1 << "/" << numFrames << " (" << indices.size() << " pixels): "
                         << percentage << "% done";
 
               // ETA
-              clock_t now     = clock();
-              float elapsed   = (now - start) / float(CLOCKS_PER_SEC);
+              float elapsed = std::chrono::duration<float>(now - start).count();
               float estimated = elapsed * 100 / (percentage + 0.000001f) - elapsed;
 
               if (elapsed > 3 && numFrames == 1 && estimated >= 1)
@@ -807,10 +806,10 @@ int main(int argc, char** argv)
       // disable GIF-only optimizations
       optimize.startWithClearCode = false;
 
-      Compress lzw(input, compressZ);
+      Compress lzw(input, compressZ, verbose);
 
       // get LZW bytes
-      const std::vector<unsigned char>& bytes = lzw.getData();
+      const std::vector<uint8_t>& bytes = lzw.getData();
       LzwEncoder encoded(bytes, isGif);
 
       // adjust optimizer:
@@ -832,16 +831,16 @@ int main(int argc, char** argv)
       for (int i = pos; i >= 0; i--)
       {
         // only if block start is aligned
-        if (i % optimize.alignment != 0)
+        if (i % (int)optimize.alignment != 0)
           continue;
 
         // show progress
         float percentage = 100 - (100 * float(i) / bytes.size());
-        if (percentage != percentageDone && !quiet)
+        if ((unsigned int)percentage != percentageDone && !quiet)
         {
           // ETA
-          clock_t now     = clock();
-          float elapsed   = (now - start) / float(CLOCKS_PER_SEC);
+          auto now = std::chrono::high_resolution_clock::now();
+          float elapsed = std::chrono::duration<float>(now - start).count();
           float estimated = elapsed * 100 / (percentage + 0.000001f) - elapsed;
 
           std::cout << "    \r" << (int)percentage << "% done";
@@ -868,8 +867,8 @@ int main(int argc, char** argv)
     if (showSummary)
     {
       // measure duration
-      clock_t finish  = clock();
-      float   seconds = (finish - start) / float(CLOCKS_PER_SEC);
+      auto finish = std::chrono::high_resolution_clock::now();
+      float seconds = std::chrono::duration<float>(finish - start).count();
 
       // get filesizes
       std::fstream in (input .c_str(), std::ios::in | std::ios::binary);
@@ -899,14 +898,9 @@ int main(int argc, char** argv)
       std::cout << " Finished after " << std::fixed << std::setprecision(2) << seconds << " seconds." << std::endl;
     }
   }
-  catch (const char* e)
+  catch (const std::exception& e)
   {
-    std::cerr << "ERROR: " << (e ? e : "(no message)") << std::endl;
-    return GenericException;
-  }
-  catch (std::exception& e)
-  {
-    std::cerr << "ERROR: " << (e.what() ? e.what() : "(no message)") << std::endl;
+    std::cerr << "ERROR: " << e.what() << std::endl;
     return GenericException;
   }
   catch (...)

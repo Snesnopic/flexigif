@@ -4,11 +4,12 @@
 // see https://create.stephan-brumme.com/disclaimer.html
 //
 
-#pragma once
+#ifndef FLEXIGIF_BINARYINPUTBUFFER_HPP
+#define FLEXIGIF_BINARYINPUTBUFFER_HPP
 
-#pragma warning (disable: 4530) // missing exception handling
 #include <string>
-#include <fstream>
+#include <vector>
+#include <cstdint>
 
 /// read a file bit-wise
 class BinaryInputBuffer
@@ -18,29 +19,30 @@ public:
   explicit BinaryInputBuffer(const std::string& filename);
 
   /// get number of bytes read so far
-  unsigned int   getNumBytesRead() const;
+  [[nodiscard]] unsigned int   getNumBytesRead() const;
   /// get number of bits  still available
-  unsigned int   getNumBitsLeft()  const;
+  [[nodiscard]] unsigned int   getNumBitsLeft()  const;
   /// true, if no bits left
-  bool           empty()           const;
+  [[nodiscard]] bool           empty()           const;
 
   /// take a look at the next bits without advancing the file pointer
-  unsigned int   peekBits  (unsigned char numBits); // at most 16 bits
+  unsigned int   peekBits  (uint8_t numBits); // at most 16 bits
   /// increment buffer pointers/offsets
-  void           removeBits(unsigned char numBits); // at most 16 bits
+  void           removeBits(uint8_t numBits); // at most 16 bits
   /// get the next bits and increment buffer pointers/offsets
-  unsigned int   getBits   (unsigned char numBits); // at most 16 bits
+  unsigned int   getBits   (uint8_t numBits); // at most 16 bits
   /// get 8 bits
-  unsigned char  getByte();
+  uint8_t        getByte();
   /// get a single bit
   bool           getBool();
 
+  /// get a reference to the whole file buffer
+  [[nodiscard]] const std::vector<uint8_t>& getBuffer() const;
+
 private:
   /// simple I/O buffering, faster than C lib's built-in functions
-  unsigned char  getBufferedByte();
+  uint8_t        getBufferedByte();
 
-  /// bit/byte file stream
-  std::ifstream m_stream;
   /// total number of bytes read so far
   unsigned int  m_read;
   /// total bits left (initially, it's 8*m_size)
@@ -48,15 +50,10 @@ private:
   /// store bits until next byte boundary
   unsigned int  m_bitBuffer;
   /// number of valid bits in _bitBuffer
-  unsigned char m_bitBufferSize;
+  uint8_t       m_bitBufferSize;
 
-  /// default buffer size
-  enum { CacheSize = 1024 };
-
-  /// buffer
-  unsigned char m_cache[CacheSize];
-  /// position of next byte
-  unsigned int  m_cacheOffset;
-  /// position beyond last valid byte
-  unsigned int  m_cacheSize;
+  /// the whole file is loaded into memory for absolute speed and thread safety
+  std::vector<uint8_t> m_buffer;
 };
+
+#endif //FLEXIGIF_BINARYINPUTBUFFER_HPP

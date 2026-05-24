@@ -2,11 +2,14 @@
 // LzwEncoder.h
 // Copyright (c) 2018 Stephan Brumme. All rights reserved.
 // see https://create.stephan-brumme.com/flexigif-lossless-gif-lzw-optimization/
+//
 
-#pragma once
+#ifndef FLEXIGIF_LZWENCODER_HPP
+#define FLEXIGIF_LZWENCODER_HPP
 
 #include <vector>
 #include <array>
+#include <cstdint>
 
 using std::size_t;
 
@@ -15,18 +18,18 @@ class LzwEncoder
 {
 public:
   /// uncompressed data
-  typedef std::vector<unsigned char> RawData;
+  typedef std::vector<uint8_t> RawData;
   /// encoded/compressed data
   typedef std::vector<bool> BitStream;
 
   /// set uncompressed data
-  explicit LzwEncoder(const RawData& data, bool isGif = true);
+  explicit LzwEncoder(RawData  data, bool isGif = true);
 
   /// optimization parameters
   struct OptimizationSettings
   {
     /// bits per LZW code
-    unsigned char minCodeSize;
+    uint8_t minCodeSize;
     /// for compatibility: first LZW code sent to output is the clear code
     bool startWithClearCode;
     /// display internal stuff while compressing data
@@ -58,7 +61,7 @@ public:
   /// optimize a single block and update results in m_best
   BitStream optimizePartial(unsigned int from, unsigned int maxLength, bool emitBitStream, bool isFinal, OptimizationSettings optimize);
   /// determine best block boundaries based on results of optimizePartial() and call merge()
-  BitStream optimize(OptimizationSettings optimize);
+  BitStream optimize(const OptimizationSettings& optimize);
 
   /// optimize if block boundaries are known
   BitStream merge(std::vector<unsigned int> restarts, OptimizationSettings optimize);
@@ -67,16 +70,16 @@ private:
   /// add string at m_data[from...from+length] to the dictionary and return its code
   int          addCode  (unsigned int from, unsigned int length);
   /// return length of longest match, beginning at m_data[from], limited to maxLength
-  unsigned int findMatch(unsigned int from, unsigned int maxLength);
+  unsigned int findMatch(unsigned int from, unsigned int maxLength) const;
 
   /// add bits to BitStream
-  static void          add(BitStream& stream, unsigned int token, unsigned char numBits);
+  static void          add(BitStream& stream, unsigned int token, uint8_t numBits);
   /// get minimum number of bits to represent token
-  static unsigned char getMinBits(unsigned int token);
+  static uint8_t getMinBits(unsigned int token);
 
   // ----- debugging code -----
-  RawData debugDecode(int code) const;
-  int     findCode   (unsigned int from, unsigned int maxLength) const;
+  [[nodiscard]] RawData debugDecode(int code) const;
+  [[nodiscard]] int     findCode   (unsigned int from, unsigned int maxLength) const;
 
   /// uncompressed data
   RawData m_data;
@@ -114,8 +117,11 @@ private:
   /// maximum number of codes in the dictionary
   unsigned int  m_maxDictionary;
   /// GIF = 12, LZW = 16
-  unsigned char m_maxCodeLength;
+  uint8_t       m_maxCodeLength;
+  /// dirty size of dictionary to reset
+  unsigned int  m_dirtySize;
 
   /// true, if encode as GIF
   bool          m_isGif;
 };
+#endif //FLEXIGIF_LZWENCODER_HPP

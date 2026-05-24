@@ -2,26 +2,29 @@
 // Compress.h
 // Copyright (c) 2018 Stephan Brumme. All rights reserved.
 // see https://create.stephan-brumme.com/flexigif-lossless-gif-lzw-optimization/
+//
 
-#pragma once
+#ifndef FLEXIGIF_COMPRESS_HPP
+#define FLEXIGIF_COMPRESS_HPP
 
-#include "BinaryInputBuffer.h"
+#include "BinaryInputBuffer.hpp"
 
 #include <vector>
 #include <string>
+#include <cstdint>
 
 /// decode a .Z compressed file (created by the old compress unix tool)
-/** errors throw an exception (const char*) **/
+/** errors throw an exception (std::runtime_error) **/
 class Compress
 {
 public:
   // -------------------- data types --------------------
   /// a continuous block of bytes
-  typedef std::vector<unsigned char> Bytes;
+  typedef std::vector<uint8_t> Bytes;
 
   // -------------------- methods --------------------
   /// load file
-  explicit Compress(const std::string& filename, bool loadAsUncompressedIfWrongMagicBytes = false);
+  explicit Compress(const std::string& filename, bool loadAsUncompressedIfWrongMagicBytes = false, bool verbose = false);
 
   /// replace LZW data with optimized data and write to disk
   unsigned int writeOptimized(const std::string& filename, const std::vector<bool>& bits);
@@ -32,9 +35,6 @@ public:
   /// for debugging only: save uncompressed data
   bool dump(const std::string& filename) const;
 
-  /// show debug output
-  static bool verbose;
-
 private:
   /// first two bytes of every .Z file
   enum
@@ -44,10 +44,13 @@ private:
   };
 
   /// settings of the original file (third byte of that file)
-  unsigned char     m_settings;
+  uint8_t           m_settings;
 
   /// simple wrapper to read file bit-wise
   BinaryInputBuffer m_input;
   /// uncompressed bytes
   Bytes             m_data;
+  /// show debug output
+  bool              m_verbose;
 };
+#endif //FLEXIGIF_COMPRESS_HPP

@@ -4,36 +4,32 @@
 // see https://create.stephan-brumme.com/disclaimer.html
 //
 
-#include "BinaryInputBuffer.h"
+#include "BinaryInputBuffer.hpp"
 
 #include <cassert>
+#include <fstream>
 
 /// read from file
 BinaryInputBuffer::BinaryInputBuffer(const std::string& filename)
-: m_stream(),
-  m_read(0),
+: m_read(0),
   m_bitsLeft(0),
   m_bitBuffer(0),
   m_bitBufferSize(0),
-  m_cache(),
-  m_cacheOffset(0),
-  m_cacheSize(0)
+  m_buffer()
 {
   // open file
-  m_stream.open(filename.c_str(), std::ios::in | std::ios::binary);
-  if (!m_stream)
+  std::ifstream stream(filename.c_str(), std::ios::in | std::ios::binary);
+  if (!stream)
     return;
 
   // get file size
-  m_stream.seekg(0, std::ios_base::end);
-  unsigned int size = (unsigned int)m_stream.tellg();
-  m_stream.seekg(0, std::ios_base::beg);
+  stream.seekg(0, std::ios_base::end);
+  const unsigned int size = stream.tellg();
+  stream.seekg(0, std::ios_base::beg);
 
-  // load first segment (or even the complete file)
-  m_cacheSize = CacheSize;
-  if (m_cacheSize > size)
-    m_cacheSize = size;
-  m_stream.read((char*)m_cache, m_cacheSize);
+  // read entire file into memory
+  m_buffer.resize(size);
+  stream.read(reinterpret_cast<char*>(m_buffer.data()), size);
 
   // compute total number of bits
   m_bitsLeft = 8 * size;
@@ -62,7 +58,7 @@ bool BinaryInputBuffer::empty() const
 
 
 /// take a look at the next bits without modifying the buffer
-unsigned int BinaryInputBuffer::peekBits(unsigned char numBits)
+unsigned int BinaryInputBuffer::peekBits(const uint8_t numBits)
 {
   assert(numBits <= 16);
   assert(numBits <= m_bitsLeft);
@@ -71,30 +67,30 @@ unsigned int BinaryInputBuffer::peekBits(unsigned char numBits)
   while (m_bitBufferSize < numBits)
   {
     // get one byte from stream and add to internal buffer
-    unsigned int byte = getBufferedByte();
+    const unsigned int byte = getBufferedByte();
     m_bitBuffer       |= byte << m_bitBufferSize;
     m_bitBufferSize   += 8;
   }
 
   // return desired bits
-  unsigned int bitMask = (1 << numBits) - 1;
+  const unsigned int bitMask = (1 << numBits) - 1;
   return m_bitBuffer & bitMask;
 }
 
 
 /// get the next bits and increment buffer pointers/offsets
-unsigned int BinaryInputBuffer::getBits(unsigned char numBits)
+unsigned int BinaryInputBuffer::getBits(uint8_t numBits)
 {
-  unsigned int result = peekBits(numBits);
+  const unsigned int result = peekBits(numBits);
   removeBits(numBits);
   return result;
 }
 
 
 /// get 8 bits
-unsigned char BinaryInputBuffer::getByte()
+uint8_t BinaryInputBuffer::getByte()
 {
-  return (unsigned char)getBits(8);
+  return getBits(8);
 }
 
 
@@ -106,7 +102,7 @@ bool BinaryInputBuffer::getBool()
 
 
 /// increment buffer pointers/offsets
-void BinaryInputBuffer::removeBits(unsigned char numBits)
+void BinaryInputBuffer::removeBits(uint8_t numBits)
 {
   // if more bits needs to be removed than are actually available in the buffer
   if (m_bitBufferSize < numBits)
@@ -120,23 +116,18 @@ void BinaryInputBuffer::removeBits(unsigned char numBits)
 
 
 /// simple I/O buffering, faster than C lib's built-in functions
-unsigned char BinaryInputBuffer::getBufferedByte()
+uint8_t BinaryInputBuffer::getBufferedByte()
 {
-  // (re-)fill buffer
-  if (m_cacheOffset >= m_cacheSize)
-  {
-    // read as much as possible (it has to fit into the buffer, though)
-    size_t numRead = (m_bitsLeft + 7) / 8;
-    if (numRead > m_cacheSize)
-      numRead = m_cacheSize;
+  if (m_read >= m_buffer.size())
+    return 0;
 
-    m_stream.read((char*)m_cache, numRead);
-    m_cacheOffset = 0;
-  }
+  // return single byte and advance pointer
+  return m_buffer[m_read++];
+}
 
-  // count number of read bytes
-  m_read++;
 
-  // single byte
-  return m_cache[m_cacheOffset++];
+/// get a reference to the whole file buffer
+const std::vector<uint8_t>& BinaryInputBuffer::getBuffer() const
+{
+  return m_buffer;
 }

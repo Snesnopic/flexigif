@@ -2,25 +2,26 @@
 // GifImage.cpp
 // Copyright (c) 2018 Stephan Brumme. All rights reserved.
 // see https://create.stephan-brumme.com/smallzwflexigif-lossless-gif-lzw-optimization/
+//
 
 // official GIF spec: https://www.w3.org/Graphics/GIF/spec-gif89a.txt
+//
 
-#include "GifImage.h"
-#include "LzwDecoder.h"
+#include "GifImage.hpp"
+#include "LzwDecoder.hpp"
 
 #include <fstream>
+#include <stdexcept>
+#include <algorithm>
 
-#define ALLOW_VERBOSE
 #ifdef  ALLOW_VERBOSE
 #include <iostream>
 #include <iomanip>
 #endif
 
-// statics
-bool GifImage::verbose = false;
 
 /// load file
-GifImage::GifImage(const std::string& filename)
+GifImage::GifImage(const std::string& filename, bool verbose)
 : m_rawHeader(),
   m_rawTrailer(),
   m_version(),
@@ -34,27 +35,27 @@ GifImage::GifImage(const std::string& filename)
   m_isAnimated(false),
   m_globalColorMap(),
   m_input(filename),
-  m_frames()
+  m_frames(),
+  m_verbose(verbose)
 {
   try
   {
     if (m_input.empty())
-      throw "file not found or empty";
+      throw std::runtime_error("file not found or empty");
 
     // parse header
     parseSignature();
     parseGlobalDescriptor();
 
 #ifdef ALLOW_VERBOSE
-    if (verbose)
+    if (m_verbose)
       std::cout << "'" << filename << "' image size " << m_width << "x" << m_height << ", " << (1 << m_colorDepth) << " colors" << std::endl;
 #endif
 
     // copy global header
     size_t numBytesHeader = m_input.getNumBytesRead();
-    std::ifstream rawFile(filename.c_str(), std::ios::in | std::ios::binary);
     m_rawHeader.resize(numBytesHeader);
-    rawFile.read((char*)&m_rawHeader[0], numBytesHeader);
+    std::copy(m_input.getBuffer().begin(), m_input.getBuffer().begin() + numBytesHeader, m_rawHeader.begin());
 
     unsigned int totalLzwBits = 0;
 
@@ -64,12 +65,12 @@ GifImage::GifImage(const std::string& filename)
       unsigned int bytesReadSoFar = m_input.getNumBytesRead();
 
       // technically it's impossible to encounter the end-of-file marker before the first frame
-      unsigned char marker = m_input.peekBits(8);
+      uint8_t marker = m_input.peekBits(8);
       if (marker == 0x3B)
         break;
 
 #ifdef ALLOW_VERBOSE
-      if (verbose)
+      if (m_verbose)
         std::cout << "decompress frame " << (m_frames.size() + 1) << ": ";
 #endif
 
@@ -82,14 +83,12 @@ GifImage::GifImage(const std::string& filename)
       // and copy frame header
       unsigned int frameHeaderSize = m_input.getNumBytesRead() - bytesReadSoFar;
       frame.rawHeader.resize(frameHeaderSize);
-      rawFile.seekg(bytesReadSoFar);
-      rawFile.read((char*)&frame.rawHeader[0], frameHeaderSize);
+      std::copy(m_input.getBuffer().begin() + bytesReadSoFar, m_input.getBuffer().begin() + bytesReadSoFar + frameHeaderSize, frame.rawHeader.begin());
 
       // decode LZW stream
-      unsigned char minCodeSize = m_input.getByte();
-      unsigned char maxCodeSize = 12; // constant value according to spec
-      LzwDecoder::verbose = GifImage::verbose;
-      LzwDecoder lzw(m_input, true, minCodeSize, maxCodeSize, m_width * m_height);
+      uint8_t minCodeSize = m_input.getByte();
+      uint8_t maxCodeSize = 12; // constant value according to spec
+      LzwDecoder lzw(m_input, true, minCodeSize, maxCodeSize, m_width * m_height, m_verbose);
       frame.pixels     = lzw.getBytes();
       frame.codeSize   = lzw.getCodeSize();
       totalLzwBits    += lzw.getNumCompressedBits();
@@ -100,27 +99,26 @@ GifImage::GifImage(const std::string& filename)
     }
 
     // read/copy the last bytes of the file, too
-    m_rawTrailer = { (unsigned char)m_input.peekBits(8) };
+    m_rawTrailer = { (uint8_t)m_input.peekBits(8) };
     parseTerminator();
 
-    if (!m_input.empty() != 0)
-      throw "there is still some data left ...";
+    if (!m_input.empty())
+      throw std::runtime_error("there is still some data left ...");
 
 #ifdef ALLOW_VERBOSE
-    if (verbose)
+    if (m_verbose)
     {
       const char* frames = (m_frames.size() == 1) ? "frame" : "frames";
       std::cout << m_frames.size() << " " << frames << ", " << totalLzwBits << " bits, " << m_frames.front().pixels.size() << " pixels plus " << numBytesHeader << " header bytes" << std::endl;
     }
 #endif
   }
-  catch (const char* e)
+  catch (const std::exception& e)
   {
 #ifdef ALLOW_VERBOSE
-    std::cout << "ERROR: " << (e ? e : "(unknown exception)") << std::endl;
-#else
-    throw;
+    std::cout << "ERROR: " << e.what() << std::endl;
 #endif
+    throw;
   }
 }
 
@@ -136,34 +134,31 @@ unsigned int GifImage::getNumFrames() const
 const GifImage::Frame& GifImage::getFrame(unsigned int frame) const
 {
   if (frame >= m_frames.size())
-    throw "invalid frame number";
+    throw std::runtime_error("invalid frame number");
 
   return m_frames.at(frame);
 }
 
 
 /// color depth (bits per pixel)
-unsigned char GifImage::getColorDepth() const
+uint8_t GifImage::getColorDepth() const
 {
   return m_colorDepth;
 }
 
 
 /// replace LZW data with optimized data and write to disk (bitDepth = 0 means "take value from m_colorDepth")
-unsigned int GifImage::writeOptimized(const std::string& filename, const std::vector<std::vector<bool> >& bits, unsigned char bitDepth)
+unsigned int GifImage::writeOptimized(const std::string& filename, const std::vector<std::vector<bool> >& bits, uint8_t bitDepth)
 {
+  (void)bitDepth;
   std::ofstream file(filename.c_str(), std::ios::out | std::ios::binary);
   // write original header
-  file.write((char*)&m_rawHeader[0], m_rawHeader.size());
-
-  // bits per pixel/code
-  if (bitDepth == 0)
-    bitDepth = m_colorDepth;
+  file.write(reinterpret_cast<const char*>(m_rawHeader.data()), m_rawHeader.size());
 
   for (unsigned int frame = 0; frame < bits.size(); frame++)
   {
     // frame header
-    file.write((char*)&m_frames[frame].rawHeader[0], m_frames[frame].rawHeader.size());
+    file.write(reinterpret_cast<const char*>(m_frames[frame].rawHeader.data()), m_frames[frame].rawHeader.size());
 
     // minCodeSize
     file << m_frames[frame].codeSize;
@@ -180,15 +175,15 @@ unsigned int GifImage::writeOptimized(const std::string& filename, const std::ve
         bitsCurrentBlock = MaxBitsPerBlock;
 
       // size in bytes, round up
-      unsigned char blockSize = (bitsCurrentBlock + 7) / 8;
+      uint8_t blockSize = (bitsCurrentBlock + 7) / 8;
       file << blockSize;
 
       // merge single bits, write to disk
       for (unsigned int i = 0; i < blockSize; i++)
       {
         // create one byte
-        unsigned char oneByte = 0;
-        for (unsigned char bit = 0; bit < 8 && pos < current.size(); bit++, pos++)
+        uint8_t oneByte = 0;
+        for (uint8_t bit = 0; bit < 8 && pos < current.size(); bit++, pos++)
           if (current[pos])
             oneByte |= 1 << bit;
 
@@ -198,11 +193,11 @@ unsigned int GifImage::writeOptimized(const std::string& filename, const std::ve
     }
 
     // add an empty block after each image
-    file << (unsigned char) 0;
+    file << (uint8_t) 0;
   }
 
   // write terminator
-  file.write((char*)&m_rawTrailer[0], m_rawTrailer.size());
+  file.write(reinterpret_cast<const char*>(m_rawTrailer.data()), m_rawTrailer.size());
 
   // and we're done
   unsigned int filesize = (unsigned int)file.tellp();
@@ -217,7 +212,7 @@ bool GifImage::dumpPpm(const std::string& filename, unsigned int frame) const
   const Frame& current = m_frames.at(frame);
   if (current.width  != m_width ||
       current.height != m_height)
-    throw "PPM for partial frames not supported yet";
+    throw std::runtime_error("PPM for partial frames not supported yet");
 
   // header
   std::ofstream file(filename.c_str(), std::ios::out | std::ios::binary);
@@ -253,11 +248,11 @@ bool GifImage::dumpIndices(const std::string& filename, unsigned int frame) cons
   const Frame& current = m_frames.at(frame);
   if (current.width  != m_width ||
       current.height != m_height)
-    throw "dumping indices of partial frames not supported yet";
+    throw std::runtime_error("dumping indices of partial frames not supported yet");
 
   // current.pixels are a consecutive memory block, just dump to disk
   std::ofstream file(filename.c_str(), std::ios::out | std::ios::binary);
-  file.write((const char*)&current.pixels[0], current.pixels.size());
+  file.write(reinterpret_cast<const char*>(current.pixels.data()), current.pixels.size());
   return file.good();
 }
 
@@ -266,20 +261,20 @@ bool GifImage::dumpIndices(const std::string& filename, unsigned int frame) cons
 void GifImage::setInterlacing(bool makeInterlaced)
 {
   if (m_frames.size() != 1)
-    throw "code doesn't work yet for animated GIFs";
+    throw std::runtime_error("code doesn't work yet for animated GIFs");
 
   unsigned int posInterlaced = m_frames.front().posInterlaced;
   if (posInterlaced == 0)
-    throw "interlaced bit not found";
+    throw std::runtime_error("interlaced bit not found");
 
   if (m_isAnimated)
-    throw "interlacing in animation not supported yet";
+    throw std::runtime_error("interlacing in animation not supported yet");
 
   // interlacing doesn't matter for a single line
   if (m_height <= 1)
     return;
 
-  const unsigned char mask = 0x40;
+  const uint8_t mask = 0x40;
   bool isInterlaced = (m_rawHeader[posInterlaced] & mask) != 0;
   // keep current interlacing mode ?
   if (isInterlaced == makeInterlaced)
@@ -384,13 +379,13 @@ void GifImage::parseSignature()
   if (m_version[0] != 'G' ||
       m_version[1] != 'I' ||
       m_version[2] != 'F')
-    throw "invalid file signature";
+    throw std::runtime_error("invalid file signature");
 
   // version is either "87a" or "89a"
   if ( m_version[3] != '8' ||
       (m_version[4] != '7' && m_version[4] != '9') ||
        m_version[5] != 'a')
-    throw "invalid GIF version, only 87a and 89a supported";
+    throw std::runtime_error("invalid GIF version, only 87a and 89a supported");
 }
 
 
@@ -407,7 +402,7 @@ void GifImage::parseGlobalDescriptor()
 
   // unused: true if colors are sorted descendingly (by "importance")
   m_isSorted = m_input.getBool();
-  m_input.removeBits(3); // skip 3 bite
+  m_input.removeBits(3); // skip 3 bits
 
   // has palette ?
   bool hasGlobalColorMap = m_input.getBool();
@@ -437,7 +432,7 @@ void GifImage::parseExtensions(Frame& frame)
   while (true)
   {
     // each extension starts with 0x21
-    unsigned char marker = m_input.peekBits(8);
+    uint8_t marker = m_input.peekBits(8);
     if (marker != 0x21)
       return;
     m_input.removeBits(8);
@@ -447,7 +442,6 @@ void GifImage::parseExtensions(Frame& frame)
 
     if (identifier == GraphicControl)
     {
-      //std::cout << "HACK: assume animated" << std::endl;
       m_isAnimated = true;
     }
 
@@ -455,13 +449,13 @@ void GifImage::parseExtensions(Frame& frame)
     Bytes data;
     while (true)
     {
-      unsigned char length = m_input.getByte();
+      uint8_t length = m_input.getByte();
       // last part ?
       if (length == 0)
         break;
 
       // skip contents
-      for (unsigned char i = 0; i < length; i++)
+      for (uint8_t i = 0; i < length; i++)
         data.push_back(m_input.getByte());
     };
 
@@ -473,9 +467,9 @@ void GifImage::parseExtensions(Frame& frame)
 /// local image parameters
 void GifImage::parseLocalDescriptor(Frame& frame)
 {
-  unsigned char identifier = m_input.getByte();
+  uint8_t identifier = m_input.getByte();
   if (identifier != 0x2C)
-    throw "expected local descriptor, but not found";
+    throw std::runtime_error("expected local descriptor, but not found");
 
   // frame dimensions
   frame.offsetLeft = getWord();
@@ -496,7 +490,7 @@ void GifImage::parseLocalDescriptor(Frame& frame)
     sizeLocalColorMap = 0;
 
 #ifdef ALLOW_VERBOSE
-  if (verbose)
+  if (m_verbose)
   {
     std::cout << frame.width << "x" << frame.height << " located at " << frame.offsetLeft << "x" << frame.offsetTop;
     if (frame.isInterlaced)
@@ -523,9 +517,9 @@ void GifImage::parseLocalDescriptor(Frame& frame)
 /// final bytes of the image
 void GifImage::parseTerminator()
 {
-  unsigned char identifier = m_input.getByte();
+  uint8_t identifier = m_input.getByte();
   if (identifier != 0x3B)
-    throw "invalid terminator";
+    throw std::runtime_error("invalid terminator");
 }
 
 

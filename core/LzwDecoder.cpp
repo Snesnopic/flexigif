@@ -2,12 +2,13 @@
 // LzwDecoder.cpp
 // Copyright (c) 2018 Stephan Brumme. All rights reserved.
 // see https://create.stephan-brumme.com/smallzwflexigif-lossless-gif-lzw-optimization/
+//
 
-#include "LzwDecoder.h"
+#include "LzwDecoder.hpp"
 
 #include <fstream>
+#include <stdexcept>
 
-#define ALLOW_VERBOSE
 #ifdef  ALLOW_VERBOSE
 #include <iostream>
 #include <iomanip>
@@ -16,32 +17,30 @@
 namespace
 {
   /// placeholder for "no parent code"
-  const int          NoPrevious    = -1;
+  constexpr int          NoPrevious    = -1;
   /// GIFs have a valid end-of-stream token but not compress' LZW variant
-  const unsigned int NoEndOfStream = 0xFFFFFFFF;
+  constexpr unsigned int NoEndOfStream = 0xFFFFFFFF;
 }
-
-// statics
-bool LzwDecoder::verbose = false;
 
 
 /// parse LZW bitstream
 LzwDecoder::LzwDecoder(BinaryInputBuffer& input, bool isGif,
-                       unsigned char minCodeSize, unsigned char maxCodeSize,
-                       unsigned int expectedNumberOfBytes)
+                       uint8_t minCodeSize, uint8_t maxCodeSize,
+                       unsigned int expectedNumberOfBytes, bool verbose)
 : m_input(input),
   m_bytes(),
   m_isGif(isGif),
   m_codeSize(0),
   m_bitsLeftInCurrentBlock(0),
-  m_numBitsOriginalLZW(0)
+  m_numBitsOriginalLZW(0),
+  m_verbose(verbose)
 {
   decompress(expectedNumberOfBytes, minCodeSize, maxCodeSize);
 }
 
 
 /// return minimum LZW code size
-unsigned char LzwDecoder::getCodeSize() const
+uint8_t LzwDecoder::getCodeSize() const
 {
   return m_codeSize;
 }
@@ -62,7 +61,7 @@ unsigned int LzwDecoder::getNumCompressedBits() const
 
 
 /// convert code to bytes and store in buffer
-void LzwDecoder::decode(Bytes& buffer, unsigned int code, const std::vector<BackReference>& lut) const
+void LzwDecoder::decode(Bytes& buffer, unsigned int code, const std::vector<BackReference>& lut)
 {
   // single byte: exists in lookup table only
   if (lut[code].length == 1)
@@ -75,7 +74,7 @@ void LzwDecoder::decode(Bytes& buffer, unsigned int code, const std::vector<Back
   int length = lut[code].length;
   // resize buffer
   buffer.resize(buffer.size() + length);
-  unsigned char* pos = &buffer[buffer.size() - 1];
+  uint8_t* pos = &buffer[buffer.size() - 1];
   // copy bytes while walking backwards
   while (length-- > 0)
   {
@@ -86,13 +85,13 @@ void LzwDecoder::decode(Bytes& buffer, unsigned int code, const std::vector<Back
 
 
 /// decompress data, first parameter is a hint to avoid memory reallocations, GIFs are limited to code size 12, .Z => 16
-void LzwDecoder::decompress(unsigned int expectedNumberOfBytes, unsigned char minCodeSize, unsigned char maxCodeSize)
+void LzwDecoder::decompress(unsigned int expectedNumberOfBytes, uint8_t minCodeSize, uint8_t maxCodeSize)
 {
   // initial bits per token
   m_codeSize = minCodeSize;
 
 #ifdef ALLOW_VERBOSE
-  if (verbose && m_isGif)
+  if (m_verbose && m_isGif)
     std::cout << ", " << (int)minCodeSize << " bits" << std::endl;
   const char* pixel = m_isGif ? "pixel" : "byte";
 #endif
@@ -110,12 +109,12 @@ void LzwDecoder::decompress(unsigned int expectedNumberOfBytes, unsigned char mi
   for (unsigned int i = 0; i <= maxColor; i++)
   {
     lut[i].previous = NoPrevious;
-    lut[i].last     = (unsigned char)i;
+    lut[i].last     = (uint8_t)i;
     lut[i].length   = 1;
     lut[i].pos      = NoPrevious;
   }
 
-  unsigned char codeSize = minCodeSize + 1;
+  uint8_t codeSize = minCodeSize + 1;
 
   m_bitsLeftInCurrentBlock = 0;
 
@@ -126,7 +125,7 @@ void LzwDecoder::decompress(unsigned int expectedNumberOfBytes, unsigned char mi
   // pass through first token
   int prevToken = NoPrevious;
   int token     = getLzwBits(codeSize);
-  while (token == clear)
+  while (token == static_cast<int>(clear))
     token = getLzwBits(codeSize);
 
   if (token >= (int)lut.size())
@@ -134,11 +133,11 @@ void LzwDecoder::decompress(unsigned int expectedNumberOfBytes, unsigned char mi
 #ifdef ALLOW_VERBOSE
     std::cerr << "found initial token " << token << " but only " << lut.size() << " dictionary entries" << std::endl;
 #endif
-    throw "invalid token";
+    throw std::runtime_error("invalid token");
   }
 
-  if (token != endOfStream)
-    m_bytes.push_back((unsigned char)token);
+  if (token != (int)endOfStream)
+    m_bytes.push_back((uint8_t)token);
 
   // counters
   unsigned int numTokensTotal = 1;
@@ -147,7 +146,7 @@ void LzwDecoder::decompress(unsigned int expectedNumberOfBytes, unsigned char mi
   unsigned int numBitsTotal   = codeSize;
   unsigned int uptoLastBlock  = 0;
 
-  while (token != endOfStream)
+  while (token != (int)endOfStream)
   {
     // one more bit per code ?
     unsigned int powerOfTwo = 1 << codeSize;
@@ -167,7 +166,7 @@ void LzwDecoder::decompress(unsigned int expectedNumberOfBytes, unsigned char mi
       std::cerr << "found token " << token << " (" << (int)codeSize << " bits, "
                 << pixel << " " << m_bytes.size() << ") but only " << lut.size() << " dictionary entries" << std::endl;
 #endif
-      throw "invalid token";
+      throw std::runtime_error("invalid token");
     }
 
     // counters
@@ -178,10 +177,10 @@ void LzwDecoder::decompress(unsigned int expectedNumberOfBytes, unsigned char mi
 
     // reset dictionary ?
     bool reset = false;
-    while (token == clear)
+    while (token == (int)clear)
     {
 #ifdef ALLOW_VERBOSE
-      if (verbose)
+      if (m_verbose)
       {
         std::cout << "restart @ "  << std::setw(7) << m_bytes.size()
                   << "    \tbits=" << std::setw(8) << numBitsTotal << " +" << numBitsBlock
@@ -239,8 +238,8 @@ void LzwDecoder::decompress(unsigned int expectedNumberOfBytes, unsigned char mi
 
       // copy first token to output
       if (token > (int)maxColor)
-        throw "block starts with an undefined value/color";
-      m_bytes.push_back((unsigned char)token);
+        throw std::runtime_error("block starts with an undefined value/color");
+      m_bytes.push_back((uint8_t)token);
 
       reset = true;
     }
@@ -249,7 +248,7 @@ void LzwDecoder::decompress(unsigned int expectedNumberOfBytes, unsigned char mi
       continue;
 
     // done ?
-    if (token == endOfStream)
+    if (token == (int)endOfStream)
       break;
 
     // new LZW code
@@ -262,10 +261,10 @@ void LzwDecoder::decompress(unsigned int expectedNumberOfBytes, unsigned char mi
     if (token >= (int)lut.size())
     {
       // broken stream ?
-      if (token != lut.size())
-        throw "unknown token found";
+      if (token != (int)lut.size())
+        throw std::runtime_error("unknown token found");
       if (lut.size() >= MaxToken)
-        throw "dictionary too large";
+        throw std::runtime_error("dictionary too large");
 
       // unknown token:
       // output LAST + LAST[0]
@@ -291,7 +290,7 @@ void LzwDecoder::decompress(unsigned int expectedNumberOfBytes, unsigned char mi
   }
 
 #ifdef ALLOW_VERBOSE
-  if (verbose)
+  if (m_verbose)
     std::cout << "finish  @ "  << std::setw(7) << m_bytes.size()
               << "    \tbits=" << std::setw(8) << numBitsTotal << " +" << numBitsBlock
               << std::setprecision(3) << std::fixed
@@ -321,7 +320,7 @@ void LzwDecoder::decompress(unsigned int expectedNumberOfBytes, unsigned char mi
   if (m_isGif)
   {
     if (m_input.getByte() != 0)
-      throw "LZW data is not properly terminated";
+      throw std::runtime_error("LZW data is not properly terminated");
   }
 
   // don't include the "garbage" bits in the final count
@@ -332,7 +331,7 @@ void LzwDecoder::decompress(unsigned int expectedNumberOfBytes, unsigned char mi
 
 
 /// read bits from current LZW block, start with next block if needed
-unsigned int LzwDecoder::getLzwBits(unsigned char numBits)
+unsigned int LzwDecoder::getLzwBits(uint8_t numBits)
 {
   // degenerated case
   if (numBits == 0)
@@ -355,7 +354,7 @@ unsigned int LzwDecoder::getLzwBits(unsigned char numBits)
 
   // cross block border
   unsigned int  low   = 0;
-  unsigned char shift = 0;
+  uint8_t       shift = 0;
   // fetch all bits from current block ("low" bits of the token)
   if (m_bitsLeftInCurrentBlock > 0)
   {
@@ -367,7 +366,7 @@ unsigned int LzwDecoder::getLzwBits(unsigned char numBits)
   // read size of new block
   m_bitsLeftInCurrentBlock = 8 * m_input.getByte();
   if (m_bitsLeftInCurrentBlock < numBits)
-    throw "too few bits available in unlzw";
+    throw std::runtime_error("too few bits available in unlzw");
 
   // and get remaining bits ("high" bits)
   unsigned int high = m_input.getBits(numBits) << shift;

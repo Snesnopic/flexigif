@@ -2,30 +2,32 @@
 // GifImage.h
 // Copyright (c) 2018 Stephan Brumme. All rights reserved.
 // see https://create.stephan-brumme.com/flexigif-lossless-gif-lzw-optimization/
+//
 
-#pragma once
+#ifndef FLEXIGIF_GIFIMAGE_HPP
+#define FLEXIGIF_GIFIMAGE_HPP
 
-#include "BinaryInputBuffer.h"
-
+#include "BinaryInputBuffer.hpp"
 #include <vector>
 #include <string>
-#include <utility> // for std::pair
+#include <utility>
+#include <cstdint>
 
 /// decode a GIF file, support for writing the same file with optimized LZW bitstream
-/** errors throw an exception (const char*) **/
+/** errors throw an exception (std::runtime_error) **/
 class GifImage
 {
 public:
   // -------------------- data types --------------------
   /// a continuous block of bytes
-  typedef std::vector<unsigned char> Bytes;
+  typedef std::vector<uint8_t> Bytes;
 
   /// RGB color
   struct Color
   {
-    unsigned char red;
-    unsigned char green;
-    unsigned char blue;
+    uint8_t red;
+    uint8_t green;
+    uint8_t blue;
   };
 
   /// extension IDs
@@ -47,7 +49,7 @@ public:
     std::vector<std::pair<ExtensionType, Bytes> > extensions;
 
     /// each frame's bits per token
-    unsigned char codeSize;
+    uint8_t       codeSize;
     /// pixels / indices
     Bytes         pixels;
 
@@ -73,7 +75,7 @@ public:
 
   // -------------------- methods --------------------
   /// load file
-  explicit GifImage(const std::string& filename);
+  explicit GifImage(const std::string& filename, bool verbose = false);
 
   /// number of frames (or 1 if not animated)
   unsigned int  getNumFrames() const;
@@ -81,10 +83,10 @@ public:
   const GifImage::Frame& getFrame(unsigned int frame = 0) const;
 
   /// color depth (bits per pixel)
-  unsigned char getColorDepth() const;
+  uint8_t getColorDepth() const;
 
   /// replace LZW data with optimized data and write to disk (bitDepth = 0 means "take value from m_colorDepth")
-  unsigned int  writeOptimized(const std::string& filename, const std::vector<std::vector<bool> >& bits, unsigned char bitDepth = 0);
+  unsigned int  writeOptimized(const std::string& filename, const std::vector<std::vector<bool> >& bits, uint8_t bitDepth = 0);
 
   /// convert from non-interlaced to interlaced (and vice versa)
   void setInterlacing(bool makeInterlaced);
@@ -93,9 +95,6 @@ public:
   bool dumpPpm(const std::string& filename, unsigned int frame = 0) const;
   /// for debugging only: store indices
   bool dumpIndices(const std::string& filename, unsigned int frame = 0) const;
-
-  /// show debug output
-  static bool verbose;
 
 private:
   /// read signature GIF 87a/89a
@@ -124,15 +123,15 @@ private:
   /// height (in pixels)
   unsigned int  m_height;
   /// bits per color
-  unsigned char m_colorDepth;
+  uint8_t       m_colorDepth;
   /// true if colors are sorted
   bool          m_isSorted;
   /// number of colors
   unsigned int  m_sizeGlobalColorMap;
   /// palette index of background color
-  unsigned char m_backgroundColor;
+  uint8_t       m_backgroundColor;
   /// aspect ratio
-  unsigned char m_aspectRatio;
+  uint8_t       m_aspectRatio;
 
   /// true, if animated
   bool          m_isAnimated;
@@ -145,4 +144,8 @@ private:
 
   /// decompressed frames (indices for local/global color map)
   std::vector<Frame> m_frames;
+
+  /// show debug output
+  bool          m_verbose;
 };
+#endif //FLEXIGIF_GIFIMAGE_HPP
